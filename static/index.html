@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en" data-contrast="normal" data-text="normal">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>StudySpot — AGÜ Inclusive Study Space Availability Pilot</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <a href="#main-content" class="skip-link" id="skip-link">Skip to main content</a>
+
+  <header class="site-header" role="banner">
+    <div class="container header-inner">
+      <div class="brand-block">
+        <div class="brand-mark" aria-hidden="true">SS</div>
+        <div>
+          <h1 class="site-title" id="site-title">StudySpot AGÜ</h1>
+          <p class="site-subtitle" id="site-subtitle">Inclusive Study Space Availability &amp; Accessibility Pilot</p>
+        </div>
+      </div>
+
+      <div class="header-controls" role="group" aria-label="Accessibility and language controls" id="a11y-controls">
+        <button type="button" class="ctrl-btn" id="btn-high-contrast" aria-pressed="false">
+          <span aria-hidden="true">◐</span>
+          <span data-i18n="highContrast">High Contrast</span>
+        </button>
+        <button type="button" class="ctrl-btn" id="btn-large-text" aria-pressed="false">
+          <span aria-hidden="true">A+</span>
+          <span data-i18n="largeText">Large Text</span>
+        </button>
+        <button type="button" class="ctrl-btn ctrl-lang" id="btn-lang-toggle" aria-label="Switch language to Turkish">
+          <span aria-hidden="true">🌐</span>
+          <span id="lang-label">TR / EN</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <section class="disclaimer-banner" aria-label="Pilot transparency notice" id="disclaimer-section">
+    <div class="container disclaimer-inner">
+      <span class="disclaimer-icon" aria-hidden="true">ℹ️</span>
+      <p id="disclaimer-text">
+        Reported availability (voluntary QR check-in, no advance reservations) • Outlet locations are informational • Items marked 'Pending On-Site Audit' await physical verification in Rectorate Library — Table M-03 East Side (Seats 21–24; Seat 24 designated accessible area).
+      </p>
+    </div>
+  </section>
+
+  <div class="container">
+    <div id="live-status-banner" class="live-banner" role="status" aria-live="polite" aria-atomic="true">
+      Loading pilot status…
+    </div>
+  </div>
+
+  <section class="summary-strip" aria-label="Pilot summary statistics">
+    <div class="container summary-grid" id="summary-grid">
+      <div class="summary-card">
+        <span class="summary-label" data-i18n="sumAvailable">Available Desks</span>
+        <strong class="summary-value" id="sum-available">– / 4</strong>
+      </div>
+      <div class="summary-card">
+        <span class="summary-label" data-i18n="sumOccupied">Occupied Desks</span>
+        <strong class="summary-value" id="sum-occupied">–</strong>
+      </div>
+      <div class="summary-card">
+        <span class="summary-label" data-i18n="sumOutlets">With Power Outlet</span>
+        <strong class="summary-value" id="sum-outlets">–</strong>
+      </div>
+      <div class="summary-card">
+        <span class="summary-label" data-i18n="sumWheelchair">Wheelchair Accessible</span>
+        <strong class="summary-value" id="sum-wheelchair">–</strong>
+      </div>
+      <div class="summary-card">
+        <span class="summary-label" data-i18n="sumVerified">On-Site Audit</span>
+        <strong class="summary-value" id="sum-verified">– / 9</strong>
+      </div>
+      <div class="summary-card summary-card-wide">
+        <span class="summary-label" data-i18n="sumPilot">Pilot Scope</span>
+        <strong class="summary-meta" id="sum-pilot-status">Rectorate Library (Table M-03 · Seats 21–24)</strong>
+      </div>
+    </div>
+  </section>
+
+  <nav class="tab-nav" aria-label="StudySpot views">
+    <div class="container">
+      <div class="tablist" role="tablist" aria-label="Application sections" id="main-tablist">
+        <button type="button" role="tab" id="tab-map" aria-selected="true" aria-controls="panel-map" tabindex="0" class="tab-btn">
+          <span aria-hidden="true">🗺️</span>
+          <span data-i18n="tabMap">Live Pilot Map &amp; Desks</span>
+        </button>
+        <button type="button" role="tab" id="tab-list" aria-selected="false" aria-controls="panel-list" tabindex="-1" class="tab-btn">
+          <span aria-hidden="true">📋</span>
+          <span data-i18n="tabList">Accessible Text List</span>
+        </button>
+        <button type="button" role="tab" id="tab-qr" aria-selected="false" aria-controls="panel-qr" tabindex="-1" class="tab-btn">
+          <span aria-hidden="true">📱</span>
+          <span data-i18n="tabQr">QR Check-In / Deep Link</span>
+        </button>
+        <button type="button" role="tab" id="tab-print" aria-selected="false" aria-controls="panel-print" tabindex="-1" class="tab-btn">
+          <span aria-hidden="true">🖨️</span>
+          <span data-i18n="tabPrint">Printable QR Labels</span>
+        </button>
+        <button type="button" role="tab" id="tab-audit" aria-selected="false" aria-controls="panel-audit" tabindex="-1" class="tab-btn">
+          <span aria-hidden="true">✅</span>
+          <span data-i18n="tabAudit">Field Audit &amp; Log</span>
+        </button>
+      </div>
+    </div>
+  </nav>
+
+  <main id="main-content" class="container main-content" tabindex="-1">
+    <!-- TAB 1: Live Pilot Map & Desks -->
+    <section id="panel-map" role="tabpanel" aria-labelledby="tab-map" class="tab-panel">
+      <div class="panel-toolbar">
+        <div class="scene-switcher" role="group" aria-label="3D view scene selector">
+          <button type="button" class="seg-btn active" id="btn-scene-library" aria-pressed="true" data-scene="library">
+            <span aria-hidden="true">🏛️</span>
+            <span data-i18n="sceneLibrary">Rectorate Library (Pilot)</span>
+          </button>
+          <button type="button" class="seg-btn" id="btn-scene-campus" aria-pressed="false" data-scene="campus">
+            <span aria-hidden="true">🧭</span>
+            <span data-i18n="sceneCampus">AGÜ Sümer Campus</span>
+          </button>
+        </div>
+
+        <div class="filter-bar" role="group" aria-label="Quick desk filters" id="map-filter-bar">
+          <button type="button" class="filter-btn active" data-filter="all" aria-pressed="true" data-i18n="filterAll">All (4)</button>
+          <button type="button" class="filter-btn" data-filter="available" aria-pressed="false" data-i18n="filterAvailable">Available Only</button>
+          <button type="button" class="filter-btn" data-filter="outlet" aria-pressed="false" data-i18n="filterOutlet">With Outlet ⚡</button>
+          <button type="button" class="filter-btn" data-filter="wheelchair" aria-pressed="false" data-i18n="filterWheelchair">Wheelchair Accessible ♿</button>
+        </div>
+      </div>
+
+      <div class="map-layout">
+        <div class="canvas-column">
+          <div class="canvas-card">
+            <div class="canvas-header">
+              <h2 class="section-heading" id="map-heading" data-i18n="mapHeading">Interactive 3D Pilot Floorplan</h2>
+              <div class="canvas-controls" role="group" aria-label="3D camera controls">
+                <button type="button" class="icon-btn" id="btn-rot-left" title="Rotate left" aria-label="Rotate 3D view left">↶</button>
+                <button type="button" class="icon-btn" id="btn-rot-right" title="Rotate right" aria-label="Rotate 3D view right">↷</button>
+                <button type="button" class="icon-btn" id="btn-rot-up" title="Tilt up" aria-label="Tilt 3D view up">▲</button>
+                <button type="button" class="icon-btn" id="btn-rot-down" title="Tilt down" aria-label="Tilt 3D view down">▼</button>
+                <button type="button" class="icon-btn" id="btn-zoom-in" title="Zoom in" aria-label="Zoom in 3D view">+</button>
+                <button type="button" class="icon-btn" id="btn-zoom-out" title="Zoom out" aria-label="Zoom out 3D view">−</button>
+                <button type="button" class="btn-secondary btn-sm" id="btn-reset-view" data-i18n="resetView">Reset View</button>
+              </div>
+            </div>
+
+            <div class="canvas-stage">
+              <canvas id="campus3d-canvas" tabindex="0" aria-label="Interactive 3D view of AGÜ Rectorate Library study desks and accessibility facilities. Use the Accessible Text List tab for a full non-visual table alternative."></canvas>
+            </div>
+
+            <div class="canvas-legend" aria-label="Map legend">
+              <span class="legend-item"><span class="legend-dot dot-free" aria-hidden="true">✓</span> <span data-i18n="legendFree">Free (Reported)</span></span>
+              <span class="legend-item"><span class="legend-dot dot-busy" aria-hidden="true">●</span> <span data-i18n="legendBusy">Occupied</span></span>
+              <span class="legend-item"><span aria-hidden="true">⚡</span> <span data-i18n="legendOutlet">Power Outlet</span></span>
+              <span class="legend-item"><span aria-hidden="true">♿</span> <span data-i18n="legendWheelchair">Wheelchair Accessible</span></span>
+              <span class="legend-item"><span aria-hidden="true">⏳</span> <span data-i18n="legendPending">Pending On-Site Audit</span></span>
+            </div>
+            <p class="keyboard-hint" data-i18n="canvasHint">Keyboard: focus canvas and use Arrow keys to orbit, + / − to zoom, 0 to reset view.</p>
+          </div>
+
+          <div class="quick-desk-strip" aria-label="Quick desk selector">
+            <h3 class="strip-heading" data-i18n="quickDesksHeading">Pilot Desks (Quick Select)</h3>
+            <div id="quick-desk-buttons" class="quick-desk-grid"></div>
+          </div>
+        </div>
+
+        <aside class="detail-column" aria-label="Selected desk or facility details">
+          <div id="selection-panel" class="detail-card">
+            <p class="empty-note" data-i18n="selectPrompt">Select a desk or accessibility facility on the 3D map or quick selector to inspect details and check in/out.</p>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- TAB 2: Accessible Text List (Non-Visual Alternative) -->
+    <section id="panel-list" role="tabpanel" aria-labelledby="tab-list" class="tab-panel" hidden>
+      <div class="list-intro">
+        <div>
+          <h2 class="section-heading" data-i18n="listDesksHeading">Non-Visual Accessible Desk Directory (Rectorate Library Pilot)</h2>
+          <p class="muted-text" data-i18n="listIntro">Complete screen-reader and keyboard alternative to the 3D floorplan and camera QR scan.</p>
+        </div>
+        <div class="filter-bar" role="group" aria-label="Accessible list filters" id="list-filter-bar">
+          <button type="button" class="filter-btn active" data-filter="all" aria-pressed="true" data-i18n="filterAll">All (4)</button>
+          <button type="button" class="filter-btn" data-filter="available" aria-pressed="false" data-i18n="filterAvailable">Available Only</button>
+          <button type="button" class="filter-btn" data-filter="outlet" aria-pressed="false" data-i18n="filterOutlet">With Outlet ⚡</button>
+          <button type="button" class="filter-btn" data-filter="wheelchair" aria-pressed="false" data-i18n="filterWheelchair">Wheelchair Accessible ♿</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table" aria-describedby="list-desks-caption">
+          <caption id="list-desks-caption" class="sr-only">Pilot study desks availability, outlet, wheelchair accessibility, and audit status</caption>
+          <thead>
+            <tr>
+              <th scope="col" data-i18n="colDesk">Desk</th>
+              <th scope="col" data-i18n="colStatus">Reported Status &amp; Timer</th>
+              <th scope="col" data-i18n="colOutlet">Power Outlet</th>
+              <th scope="col" data-i18n="colWheelchair">Wheelchair Access</th>
+              <th scope="col" data-i18n="colVerification">Verification</th>
+              <th scope="col" data-i18n="colActions">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="accessible-desks-tbody"></tbody>
+        </table>
+      </div>
+
+      <h2 class="section-heading section-spacer" data-i18n="listFacilitiesHeading">Campus &amp; Library Accessibility Facilities</h2>
+      <div class="table-wrap">
+        <table class="data-table" aria-describedby="list-facilities-caption">
+          <caption id="list-facilities-caption" class="sr-only">Accessibility facilities and step-free features</caption>
+          <thead>
+            <tr>
+              <th scope="col" data-i18n="colFacility">Facility</th>
+              <th scope="col" data-i18n="colBuilding">Building</th>
+              <th scope="col" data-i18n="colStepFree">Step-Free Status</th>
+              <th scope="col" data-i18n="colVerification">Verification</th>
+              <th scope="col" data-i18n="colNotes">Notes</th>
+              <th scope="col" data-i18n="colActions">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="accessible-facilities-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 3: QR Check-In / Deep Link -->
+    <section id="panel-qr" role="tabpanel" aria-labelledby="tab-qr" class="tab-panel" hidden>
+      <div class="qr-deeplink-header">
+        <div>
+          <h2 class="section-heading" data-i18n="qrHeading">Mobile QR Check-In / Deep Link View</h2>
+          <p class="muted-text" data-i18n="qrSubtitle">Direct desk link (/desk/RL-21 or /desk/RL-24) for scanning physical QR stickers or testing from desktop.</p>
+        </div>
+        <div class="qr-desk-pills" role="navigation" aria-label="Quick desk deep-link switcher" id="qr-desk-pills"></div>
+      </div>
+
+      <div id="qr-focus-card" class="qr-focus-card"></div>
+    </section>
+
+    <!-- TAB 4: Printable QR Labels -->
+    <section id="panel-print" role="tabpanel" aria-labelledby="tab-print" class="tab-panel" hidden>
+      <div class="print-controls no-print">
+        <div class="print-controls-text">
+          <h2 class="section-heading" data-i18n="printHeading">Printable Bilingual Desk QR Labels (RL-21 – RL-24)</h2>
+          <p class="muted-text" data-i18n="printSubtitle">Edit the Base URL to match your local LAN IP (e.g., http://192.168.1.10:8080) before printing for mobile QR scanning.</p>
+        </div>
+        <div class="print-actions">
+          <div class="field-inline">
+            <label for="print-base-url" data-i18n="baseUrlLabel">QR Base URL</label>
+            <input type="url" id="print-base-url" class="text-input" placeholder="http://192.168.1.10:8080">
+          </div>
+          <button type="button" class="btn-primary" id="btn-print-labels">
+            <span aria-hidden="true">🖨️</span>
+            <span data-i18n="btnPrintLabels">Print Labels</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="qr-labels-grid" class="qr-labels-grid"></div>
+    </section>
+
+    <!-- TAB 5: Field Audit & Activity Log -->
+    <section id="panel-audit" role="tabpanel" aria-labelledby="tab-audit" class="tab-panel" hidden>
+      <div class="audit-layout">
+        <div class="audit-form-card">
+          <h2 class="section-heading" data-i18n="auditFormHeading">On-Site Field Audit Update</h2>
+          <p class="muted-text" data-i18n="auditFormDesc">Record physical verification from Rectorate Library and update desk or facility metadata in SQLite.</p>
+
+          <form id="audit-form" class="audit-form">
+            <div class="form-row">
+              <label for="audit-item-select" data-i18n="auditItemLabel">Desk or Facility</label>
+              <select id="audit-item-select" class="text-input" required></select>
+            </div>
+
+            <div class="form-row">
+              <label for="audit-status-select" data-i18n="auditStatusLabel">Verification Status</label>
+              <select id="audit-status-select" class="text-input" required>
+                <option value="pending_audit">Pending On-Site Audit</option>
+                <option value="verified">Verified On-Site</option>
+              </select>
+            </div>
+
+            <div id="audit-desk-fields" class="audit-conditional">
+              <div class="form-check">
+                <input type="checkbox" id="audit-has-outlet">
+                <label for="audit-has-outlet" data-i18n="auditHasOutlet">Power outlet present at desk (⚡)</label>
+              </div>
+              <div class="form-row">
+                <label for="audit-outlet-reach" data-i18n="auditOutletReach">Outlet Reachability</label>
+                <select id="audit-outlet-reach" class="text-input">
+                  <option value="accessible">Accessible</option>
+                  <option value="difficult">Difficult / Extension Needed</option>
+                  <option value="none">None</option>
+                </select>
+              </div>
+              <div class="form-check">
+                <input type="checkbox" id="audit-wheelchair">
+                <label for="audit-wheelchair" data-i18n="auditWheelchair">Wheelchair accessible knee clearance &amp; route (♿)</label>
+              </div>
+            </div>
+
+            <div id="audit-facility-fields" class="audit-conditional" hidden>
+              <div class="form-check">
+                <input type="checkbox" id="audit-fac-accessible">
+                <label for="audit-fac-accessible" data-i18n="auditFacAccessible">Facility is step-free &amp; operational (♿)</label>
+              </div>
+            </div>
+
+            <div class="form-row">
+              <label for="audit-verifier" data-i18n="auditVerifierLabel">Verified By (Team Member Name)</label>
+              <input type="text" id="audit-verifier" class="text-input" placeholder="e.g., Ceren / Tuna / Eylül">
+            </div>
+
+            <div class="form-row">
+              <label for="audit-notes" data-i18n="auditNotesLabel">Field Audit Notes</label>
+              <textarea id="audit-notes" class="text-input" rows="3" placeholder="Exact desk coordinate, outlet side, ramp gradient or signage note..."></textarea>
+            </div>
+
+            <button type="submit" class="btn-primary" id="btn-submit-audit" data-i18n="btnSubmitAudit">Save Audit Verification</button>
+          </form>
+        </div>
+
+        <div class="audit-logs-card">
+          <div class="logs-header">
+            <h2 class="section-heading" data-i18n="logsHeading">Recent Activity &amp; Audit Log</h2>
+            <button type="button" class="btn-secondary btn-sm" id="btn-refresh-logs" data-i18n="btnRefreshLogs">Refresh Log</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table logs-table" aria-describedby="logs-caption">
+              <caption id="logs-caption" class="sr-only">Latest check-ins, check-outs, auto-expirations, and field audit updates</caption>
+              <thead>
+                <tr>
+                  <th scope="col" data-i18n="colTime">Time</th>
+                  <th scope="col" data-i18n="colEvent">Event</th>
+                  <th scope="col" data-i18n="colTarget">Item</th>
+                  <th scope="col" data-i18n="colDetails">Details</th>
+                </tr>
+              </thead>
+              <tbody id="logs-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer" role="contentinfo">
+    <div class="container footer-inner">
+      <p id="footer-line-1">GLB 300 Group 6 — StudySpot Inclusive Campus Pilot • Abdullah Gül University (AGÜ) Sümer Campus</p>
+      <p id="footer-line-2">Aligned with UN SDG 10.2 (Inclusive Access) • Voluntary QR Check-In Prototype (No sensors, no advance booking)</p>
+    </div>
+  </footer>
+
+  <script src="/static/qr.js"></script>
+  <script src="/static/campus3d.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

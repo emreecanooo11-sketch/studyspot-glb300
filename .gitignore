@@ -1,0 +1,17 @@
+# Local SQLite database files
+*.db
+*.db-shm
+*.db-wal
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Environment & OS / Editor
+.env
+.env.*
+.DS_Store
+.vscode/
+.idea/
