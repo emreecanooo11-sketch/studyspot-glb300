@@ -134,7 +134,7 @@ class StudySpotDBAndAPITests(unittest.TestCase):
 
     def test_checkin_valid_and_invalid_durations_and_remaining_seconds(self) -> None:
         # Invalid durations
-        for bad_dur in (0, 15, 45, 240, "60", True, None):
+        for bad_dur in (0, 15, 50, 195, 240, "60", True, None):
             status, _, raw = self._request(
                 "POST", "/api/desks/RL-21/checkin", {"duration_minutes": bad_dur}
             )
@@ -149,7 +149,7 @@ class StudySpotDBAndAPITests(unittest.TestCase):
 
         # Valid check-ins for all allowed durations across RL-21..RL-24
         cycle_ids = ["RL-21", "RL-22", "RL-23", "RL-24", "RL-21"]
-        for desk_id, dur in zip(cycle_ids, (30, 60, 90, 120, 180)):
+        for desk_id, dur in zip(cycle_ids, (30, 45, 75, 180)):
             status, _, raw = self._request(
                 "POST", f"/api/desks/{desk_id}/checkin", {"duration_minutes": dur}
             )

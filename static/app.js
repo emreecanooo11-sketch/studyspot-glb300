@@ -38,6 +38,25 @@
       canvasHint: 'Keyboard: focus canvas and use Arrow keys to orbit, + / − to zoom, 0 to reset view.',
       quickDesksHeading: 'Pilot Desks (Quick Select)',
       selectPrompt: 'Select a desk or accessibility facility on the 3D map or quick selector to inspect details and check in/out.',
+      directionsHeading: 'Directions',
+      wcDirections: [
+        'Leave the library through the Study Area Entrance (ENT-1) on the West side.',
+        'Walk straight South along the outdoor corridor.',
+        'Past the Information Desk, turn left (East) onto the outdoor road.',
+        'Follow the road to its end: WC-1 is right next to the outdoor elevator, on its North side.'
+      ],
+      pthDirections: [
+        'Coming from the outdoor corridor, enter the library through the Study Area Entrance (ENT-1) on the West side.',
+        'Turn right (East) and follow the blue step-free route along the South Circulation Area.',
+        'Pass the PTH-1 marker and continue to the East aisle beside Table M-03.',
+        'Turn left (North) into the East aisle: Seat 24 (RL-24, accessible area) is the first seat on the East side of M-03.'
+      ],
+      tableSeatsLabel: 'Seats',
+      tableStripsLabel: 'Power strips',
+      tablePilotBadge: 'Pilot table',
+      tableContextBadge: 'Not in pilot',
+      tablePilotNote: 'Seats 21–24 on the east side are part of the StudySpot pilot. Pick a seat to check in/out.',
+      tableContextNote: 'This table is not part of the StudySpot pilot, so its seats cannot be checked in/out yet.',
       listDesksHeading: 'Non-Visual Accessible Desk Directory (Rectorate Library Pilot)',
       listIntro: 'Complete screen-reader and keyboard alternative to the 3D floorplan and camera QR scan.',
       listFacilitiesHeading: 'Campus & Library Accessibility Facilities',
@@ -146,6 +165,25 @@
       canvasHint: 'Klavye: tuvale odaklanıp Ok tuşlarıyla döndürün, + / − ile yakınlaştırın, 0 ile sıfırlayın.',
       quickDesksHeading: 'Pilot Masalar (Hızlı Seçim)',
       selectPrompt: 'Detayları görmek ve giriş/çıkış bildirmek için 3B haritadan veya hızlı seçimden bir masa ya da erişim noktası seçin.',
+      directionsHeading: 'Yol Tarifi',
+      wcDirections: [
+        'Kütüphaneden batı taraftaki Çalışma Alanı Girişi (ENT-1) ile çıkın.',
+        'Dış koridor boyunca dümdüz güneye yürüyün.',
+        'Danışmayı geçince sola (doğuya), dış yola dönün.',
+        'Yolun sonuna kadar ilerleyin: WC-1, dış asansörün hemen yanında (kuzey tarafında).'
+      ],
+      pthDirections: [
+        'Dış koridordan gelerek kütüphaneye batı taraftaki Çalışma Alanı Girişi (ENT-1) ile girin.',
+        'Sağa (doğuya) dönün ve güneydeki Sirkülasyon Alanı boyunca mavi basamaksız rotayı izleyin.',
+        'PTH-1 işaretini geçip M-03 masasının yanındaki doğu koridoruna kadar devam edin.',
+        'Doğu koridoruna sola (kuzeye) dönün: 24 numaralı koltuk (RL-24, engelli erişim alanı) M-03\'ün doğu tarafındaki ilk koltuktur.'
+      ],
+      tableSeatsLabel: 'Koltuklar',
+      tableStripsLabel: 'Priz grupları',
+      tablePilotBadge: 'Pilot masa',
+      tableContextBadge: 'Pilot dışı',
+      tablePilotNote: 'Doğu taraftaki 21–24 numaralı koltuklar StudySpot pilotuna dahildir. Giriş/çıkış için bir koltuk seçin.',
+      tableContextNote: 'Bu masa StudySpot pilotuna dahil değildir; koltuklarında henüz giriş/çıkış yapılamaz.',
       listDesksHeading: 'Görsel Olmayan Erişilebilir Masa Listesi (Rektörlük Kütüphanesi Pilotu)',
       listIntro: '3B harita ve kamera QR okutma yerine tam ekran okuyucu ve klavye alternatifi.',
       listFacilitiesHeading: 'Kampüs ve Kütüphane Erişilebilirlik Olanakları',
@@ -220,7 +258,8 @@
     }
   };
 
-  var DURATIONS = [30, 60, 90, 120, 180];
+  // 30 min to 3 h in 15-minute steps (must match ALLOWED_DURATIONS in db.py)
+  var DURATIONS = [30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180];
 
   var state = {
     lang: 'en',
@@ -264,20 +303,14 @@
   }
 
   function formatDurationLabel(mins) {
-    if (state.lang === 'tr') {
-      if (mins === 30) return '30 dk';
-      if (mins === 60) return '1 sa';
-      if (mins === 90) return '1.5 sa';
-      if (mins === 120) return '2 sa';
-      if (mins === 180) return '3 sa';
-      return mins + ' dk';
-    }
-    if (mins === 30) return '30m';
-    if (mins === 60) return '1h';
-    if (mins === 90) return '1.5h';
-    if (mins === 120) return '2h';
-    if (mins === 180) return '3h';
-    return mins + 'm';
+    var tr = state.lang === 'tr';
+    var h = Math.floor(mins / 60);
+    var m = mins % 60;
+    var hUnit = tr ? ' sa' : 'h';
+    var mUnit = tr ? ' dk' : 'm';
+    if (h === 0) return m + mUnit;
+    if (m === 0) return h + hUnit;
+    return h + hUnit + ' ' + m + mUnit;
   }
 
   function formatSeconds(totalSec) {
@@ -524,8 +557,89 @@
       return;
     }
 
+    if (sel.itemType === 'table') {
+      var strips = Array.isArray(sel.strips) ? sel.strips.join(', ') : '—';
+      var seatButtons = sel.isPilotTable
+        ? '<div class="action-row">' +
+          state.desks
+            .map(function (d) {
+              return (
+                '<button type="button" class="btn-secondary" data-select-desk="' +
+                escapeHtml(d.id) +
+                '">' +
+                escapeHtml(d.id) +
+                '</button>'
+              );
+            })
+            .join('') +
+          '</div>'
+        : '';
+      panel.innerHTML =
+        '<div class="detail-header">' +
+        '<h3 class="detail-title">' +
+        escapeHtml(sel.name || sel.id) +
+        '</h3>' +
+        '<span class="badge ' +
+        (sel.isPilotTable ? 'badge-free' : 'badge-neutral') +
+        '">' +
+        escapeHtml(sel.isPilotTable ? t('tablePilotBadge') : t('tableContextBadge')) +
+        '</span>' +
+        '</div>' +
+        '<ul class="detail-facts">' +
+        '<li><strong>' +
+        escapeHtml(t('tableSeatsLabel')) +
+        ':</strong> ' +
+        escapeHtml(sel.seats || '—') +
+        '</li>' +
+        '<li><strong>' +
+        escapeHtml(t('tableStripsLabel')) +
+        ':</strong> ' +
+        escapeHtml(strips) +
+        '</li>' +
+        '</ul>' +
+        '<p class="muted-text">' +
+        escapeHtml(sel.isPilotTable ? t('tablePilotNote') : t('tableContextNote')) +
+        '</p>' +
+        seatButtons;
+      return;
+    }
+
     if (sel.itemType === 'facility') {
       var fac = getFacilityById(sel.id) || sel;
+      // WC-1 and PTH-1: directions only, no on-site field audit
+      var facIdStr = String(fac.id || '');
+      var directionsKey =
+        fac.type === 'restroom' || facIdStr.indexOf('FAC-WC') === 0
+          ? 'wcDirections'
+          : fac.type === 'pathway' || facIdStr.indexOf('FAC-PTH') === 0
+            ? 'pthDirections'
+            : null;
+      if (directionsKey) {
+        var steps = t(directionsKey);
+        if (!Array.isArray(steps)) steps = I18N.en[directionsKey];
+        panel.innerHTML =
+          '<div class="detail-header">' +
+          '<h3 class="detail-title">' +
+          escapeHtml(fac.name) +
+          '</h3>' +
+          '<span class="badge ' +
+          (fac.accessible ? 'badge-free' : 'badge-busy') +
+          '">' +
+          escapeHtml(fac.accessible ? t('stepFreeYes') : t('stepFreeNo')) +
+          '</span>' +
+          '</div>' +
+          '<h4 class="detail-subheading">' +
+          escapeHtml(t('directionsHeading')) +
+          '</h4>' +
+          '<ol class="directions-list">' +
+          steps
+            .map(function (step) {
+              return '<li>' + escapeHtml(step) + '</li>';
+            })
+            .join('') +
+          '</ol>';
+        return;
+      }
       panel.innerHTML =
         '<div class="detail-header">' +
         '<h3 class="detail-title">' +

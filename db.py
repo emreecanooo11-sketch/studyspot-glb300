@@ -12,7 +12,8 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DB_PATH = os.path.join(BASE_DIR, "studyspot.db")
 
-ALLOWED_DURATIONS = (30, 60, 90, 120, 180)
+# 30 min to 3 h in 15-minute steps: 30, 45, 60, 75, ..., 180
+ALLOWED_DURATIONS = tuple(range(30, 181, 15))
 ALLOWED_CHECKOUT_REASONS = ("user_checkout", "vacant_report")
 ALLOWED_OUTLET_REACHABILITY = ("accessible", "difficult", "none")
 ALLOWED_VERIFICATION_STATUSES = ("pending_audit", "verified")
@@ -84,8 +85,8 @@ SEED_FACILITIES: List[Dict[str, Any]] = [
         "building": "Rectorate Library (AGÜ Sümer Campus)",
         "accessible": 1,
         "notes": "Pending on-site verification in Rectorate Library (Table M-03 pilot): confirm clear doorway width, threshold height, and entry assist at the Study Area Entrance.",
-        "pos_x": -0.4,
-        "pos_z": 4.2,
+        "pos_x": -6.6,
+        "pos_z": 4.1,
     },
     {
         "id": "FAC-RMP-1",
@@ -104,7 +105,7 @@ SEED_FACILITIES: List[Dict[str, Any]] = [
         "building": "Rectorate Library (AGÜ Sümer Campus)",
         "accessible": 1,
         "notes": "Pending on-site verification in Rectorate Library (Table M-03 pilot): confirm elevator cabin dimensions, tactile buttons, and service status.",
-        "pos_x": -5.6,
+        "pos_x": -4.6,
         "pos_z": 3.4,
     },
     {
@@ -114,8 +115,8 @@ SEED_FACILITIES: List[Dict[str, Any]] = [
         "building": "Rectorate Library (AGÜ Sümer Campus)",
         "accessible": 1,
         "notes": "Pending on-site verification in Rectorate Library (Table M-03 pilot): confirm turning radius, grab bars, and accessible signage.",
-        "pos_x": 5.6,
-        "pos_z": 4.1,
+        "pos_x": 10.1,
+        "pos_z": 8.9,
     },
     {
         "id": "FAC-PTH-1",
@@ -267,6 +268,24 @@ def _ensure_schema_and_seed(conn: sqlite3.Connection) -> None:
             )
 
     facility_count = conn.execute("SELECT COUNT(*) FROM facilities").fetchone()[0]
+    if facility_count > 0:
+        # Layout migration: the Study Area Entrance moved from the south-centre
+        # opening to the west (left) side. Only touch rows still at the old spot.
+        conn.execute(
+            "UPDATE facilities SET pos_x = ?, pos_z = ? WHERE id = 'FAC-ENT-1' AND pos_x = -0.4 AND pos_z = 4.2",
+            (-6.6, 4.1),
+        )
+        conn.execute(
+            "UPDATE facilities SET pos_x = ? WHERE id = 'FAC-ELV-1' AND pos_x = -5.6 AND pos_z = 3.4",
+            (-4.6,),
+        )
+        # WC-1 moved outdoors, beside (North of) the outdoor elevator on the East road
+        # Earlier layout defaults for WC-1 (original indoor spot + two interim outdoor spots)
+        conn.execute(
+            "UPDATE facilities SET pos_x = ?, pos_z = ? WHERE id = 'FAC-WC-1' AND ("
+            "(pos_x = 5.6 AND pos_z = 4.1) OR (pos_x = 8.6 AND pos_z = 10.2) OR (pos_x = 7.9 AND pos_z = 10.2))",
+            (10.1, 8.9),
+        )
     if facility_count == 0:
         for fac in SEED_FACILITIES:
             conn.execute(

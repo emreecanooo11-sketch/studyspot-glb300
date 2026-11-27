@@ -19,10 +19,10 @@
       yaw: 0.44,
       pitch: 0.72,
       zoom: 1.0,
-      baseDist: 17.8,
-      targetX: 0.5,
+      baseDist: 27.5,
+      targetX: 2.4,
       targetY: 0.3,
-      targetZ: 0.2
+      targetZ: 5.4
     },
     campus: {
       yaw: 0.56,
@@ -44,9 +44,9 @@
       status: 'pilot_active',
       isPilot: true,
       description: 'Active 4-seat StudySpot pilot zone on Table M-03 East Side (RL-21 to RL-24; RL-24 designated accessible area) with tabletop power strips P-05 and P-06.',
-      pos_3d: { x: -0.6, z: 2.1 },
+      pos_3d: { x: 5.0, z: -2.4 },
       footprint: { w: 4.6, d: 3.4, h: 2.3 },
-      entrance: { x: -0.6, z: 0.4 }
+      entrance: { x: 3.4, z: -0.7 }
     },
     {
       id: 'buyuk-ambar',
@@ -56,9 +56,9 @@
       status: 'candidate',
       isPilot: false,
       description: 'Historic warehouse study/event hall on Sümer Campus. Candidate for Phase 2 expansion after pilot evaluation.',
-      pos_3d: { x: 5.0, z: -2.4 },
+      pos_3d: { x: -0.6, z: 2.1 },
       footprint: { w: 5.2, d: 2.7, h: 1.9 },
-      entrance: { x: 3.2, z: -1.05 }
+      entrance: { x: -0.6, z: 0.75 }
     },
     {
       id: 'factory-building',
@@ -196,6 +196,32 @@
       hudBorder: '#ffffff'
     }
   };
+
+  // Three long study tables in the Rectorate Library (clickable in the library scene)
+  var LIBRARY_TABLES = [
+    { id: 'M-01', x: -4.0, isPilotTable: false, strips: ['P-02', 'P-01'], seats: '1–8', name: 'Table M-01' },
+    { id: 'M-02', x: -0.4, isPilotTable: false, strips: ['P-04', 'P-03'], seats: '9–16', name: 'Table M-02' },
+    { id: 'M-03', x: 3.2, isPilotTable: true, strips: ['P-06', 'P-05'], seats: '17–24', name: 'Table M-03 (Pilot)' }
+  ];
+
+  // Length (world units) of the straight outdoor corridor in front of the entrance
+  var ENTRANCE_CORRIDOR_LEN = 7.0;
+  // Information / reception desk (Danışma) beside the outdoor corridor: offsets from the corridor axis / slab edge
+  var RECEPTION_OFFSET_X = 2.1;
+  var RECEPTION_OFFSET_Z = 4.4;
+  // East-West outdoor road branching off the corridor (z offsets from the slab's South edge),
+  // running East past the building to a second (outdoor) elevator
+  var EAST_ROAD_Z0 = 3.2;
+  var EAST_ROAD_Z1 = ENTRANCE_CORRIDOR_LEN;
+  var EAST_ROAD_END_X = 11.0;
+  var OUTDOOR_ELEVATOR_X = 10.1;
+
+  function isRampFacility(f) {
+    if (!f) return false;
+    var type = String(f.type || '').toLowerCase();
+    var id = String(f.id || '').toUpperCase();
+    return type === 'ramp' || id.indexOf('FAC-RMP') === 0;
+  }
 
   var state = {
     canvas: null,
@@ -643,12 +669,26 @@
     }
     for (i = 0; i < state.facilities.length; i++) {
       p = getFacilityPosition(state.facilities[i], i);
+      // Outdoor facilities (e.g. WC-1 beside the outdoor elevator) must not stretch the building slab
+      if (p.x > 6.8 || p.x < -6.8 || p.z > 4.9 || p.z < -4.7) continue;
       if (p.x - 1.0 < minX) minX = p.x - 1.0;
       if (p.x + 1.0 > maxX) maxX = p.x + 1.0;
       if (p.z - 1.0 < minZ) minZ = p.z - 1.0;
       if (p.z + 1.0 > maxZ) maxZ = p.z + 1.0;
     }
     return { minX: minX, maxX: maxX, minZ: minZ, maxZ: maxZ };
+  }
+
+  function tableItem(tbl) {
+    return {
+      itemType: 'table',
+      id: tbl.id,
+      name: tbl.name,
+      isPilotTable: tbl.isPilotTable,
+      seats: tbl.seats,
+      strips: tbl.strips.slice(),
+      pos_3d: { x: tbl.x, z: -0.35 }
+    };
   }
 
   function findFacilityByTypeOrId(typeKey, idPrefix) {
@@ -750,6 +790,38 @@
       stroke: pal.wallStroke,
       lineWidth: state.highContrast ? 2 : 1
     });
+    // 1b. Straight outdoor entrance corridor running South from the Study Area Entrance
+    var corridorEnt = findFacilityByTypeOrId('entrance', 'FAC-ENT');
+    var corridorX = corridorEnt ? corridorEnt.pos.x : -6.6;
+    var corridorLen = ENTRANCE_CORRIDOR_LEN;
+    pushBox(slabQueue, {
+      basis: basis,
+      x: corridorX,
+      y: -0.14,
+      z: bounds.maxZ + corridorLen * 0.5,
+      w: 0.95,
+      h: 0.28,
+      d: corridorLen,
+      color: pal.floorSide,
+      topColor: pal.floorBase,
+      stroke: pal.wallStroke,
+      lineWidth: state.highContrast ? 2 : 1
+    });
+    // East-West road from the corridor (reception sits on it) to the outdoor elevator
+    var roadX0 = corridorX + 0.475;
+    pushBox(slabQueue, {
+      basis: basis,
+      x: (roadX0 + EAST_ROAD_END_X) * 0.5,
+      y: -0.14,
+      z: bounds.maxZ + (EAST_ROAD_Z0 + EAST_ROAD_Z1) * 0.5,
+      w: EAST_ROAD_END_X - roadX0,
+      h: 0.28,
+      d: EAST_ROAD_Z1 - EAST_ROAD_Z0,
+      color: pal.floorSide,
+      topColor: pal.floorBase,
+      stroke: pal.wallStroke,
+      lineWidth: state.highContrast ? 2 : 1
+    });
     renderQueue(ctx, slabQueue);
 
     // 2. Floor grid lines
@@ -791,12 +863,11 @@
 
     // 4. Clean Step-Free Pathway Route in South Circulation Area -> East Aisle -> Seat 24 (RL-24)
     var ent = findFacilityByTypeOrId('entrance', 'FAC-ENT');
-    var rmp = findFacilityByTypeOrId('ramp', 'FAC-RMP');
     var elv = findFacilityByTypeOrId('elevator', 'FAC-ELV');
     var pth = findFacilityByTypeOrId('pathway', 'FAC-PTH');
     var wc = findFacilityByTypeOrId('restroom', 'FAC-WC');
 
-    var entPos = ent ? ent.pos : { x: -0.4, z: 4.2 };
+    var entPos = ent ? ent.pos : { x: -6.6, z: 4.1 };
     var pthPos = pth ? pth.pos : { x: 2.6, z: 3.2 };
     var accessibleSeat = null;
     for (var ad = 0; ad < state.desks.length; ad++) {
@@ -808,15 +879,17 @@
     var target24 = accessibleSeat || { x: 4.65, z: 1.65 };
 
     var spineSegments = [];
-    if (rmp) {
-      spineSegments.push([rmp.pos, { x: entPos.x, z: rmp.pos.z }]);
-      if (Math.abs(rmp.pos.z - entPos.z) > 0.15) {
-        spineSegments.push([{ x: entPos.x, z: rmp.pos.z }, entPos]);
-      }
+    // Straight approach along the outdoor corridor, North into the entrance
+    spineSegments.push([{ x: entPos.x, z: bounds.maxZ + ENTRANCE_CORRIDOR_LEN - 0.3 }, entPos]);
+    // Branch East along the outdoor road (South of the reception desk) to the outdoor elevator
+    var roadPathZ = bounds.maxZ + EAST_ROAD_Z1 - 0.8;
+    spineSegments.push([{ x: entPos.x, z: roadPathZ }, { x: OUTDOOR_ELEVATOR_X - 0.6, z: roadPathZ }]);
+    // West-side Study Area Entrance: lead East along the South Circulation Area, then up to the pathway beacon
+    var entTurn = { x: pthPos.x, z: entPos.z };
+    spineSegments.push([entPos, entTurn]);
+    if (Math.abs(entTurn.z - pthPos.z) > 0.15) {
+      spineSegments.push([entTurn, pthPos]);
     }
-    // Study Area Entrance directional lead-in arrow pointing North toward Table M-02
-    spineSegments.push([entPos, { x: entPos.x, z: 3.2 }]);
-    spineSegments.push([{ x: entPos.x, z: 3.2 }, pthPos]);
 
     // Continue along South Circulation Area to unobstructed East Aisle and North to Seat 24
     var eastAisleCorner = { x: 5.55, z: pthPos.z };
@@ -825,17 +898,17 @@
     spineSegments.push([{ x: 5.55, z: target24.z }, { x: target24.x + 0.3, z: target24.z }]);
 
     if (elv) {
-      var elvBase = rmp ? rmp.pos : { x: entPos.x, z: 3.2 };
-      spineSegments.push([elvBase, { x: elv.pos.x, z: elvBase.z }]);
+      // Short spur from the entrance corridor to the elevator
+      var elvBase = { x: elv.pos.x, z: entPos.z };
       if (Math.abs(elvBase.z - elv.pos.z) > 0.15) {
-        spineSegments.push([{ x: elv.pos.x, z: elvBase.z }, elv.pos]);
+        spineSegments.push([elvBase, elv.pos]);
       }
     }
     if (wc) {
-      spineSegments.push([eastAisleCorner, { x: wc.pos.x, z: eastAisleCorner.z }]);
-      if (Math.abs(eastAisleCorner.z - wc.pos.z) > 0.15) {
-        spineSegments.push([{ x: wc.pos.x, z: eastAisleCorner.z }, wc.pos]);
-      }
+      // WC-1 sits outdoors beside (North of) the outdoor elevator: spur off the road in front of the elevator door
+      var wcBendX = OUTDOOR_ELEVATOR_X - 0.9;
+      spineSegments.push([{ x: wcBendX, z: roadPathZ }, { x: wcBendX, z: wc.pos.z }]);
+      spineSegments.push([{ x: wcBendX, z: wc.pos.z }, wc.pos]);
     }
 
     // Draw pathway glow + crisp dashed core + directional chevrons
@@ -926,6 +999,31 @@
 
     // 6. Volumetric 3D Queue: L-Shaped Glazed Facade, Tables M-01/M-02/M-03, Power Strips, Context Seats, Pilot Seats, Facilities
     var queue = [];
+
+    // Reception / information desk (Danışma) beside the outdoor entrance corridor
+    var recEnt = findFacilityByTypeOrId('entrance', 'FAC-ENT');
+    var recX = (recEnt ? recEnt.pos.x : -6.6) + RECEPTION_OFFSET_X;
+    var recZ = bounds.maxZ + RECEPTION_OFFSET_Z;
+    // Long counter runs North-South, parallel to the corridor, facing West toward it
+    pushBox(queue, {
+      basis: basis, x: recX - 0.6, y: 0.5, z: recZ, w: 0.55, h: 1.0, d: 1.7,
+      color: pal.facilitySide, topColor: pal.facilityFill, stroke: pal.deskStroke, lineWidth: 1.1
+    });
+    // Outdoor elevator at the East end of the road
+    var oElvZ = bounds.maxZ + (EAST_ROAD_Z0 + EAST_ROAD_Z1) * 0.5;
+    pushBox(queue, {
+      basis: basis, x: OUTDOOR_ELEVATOR_X, y: 0.74, z: oElvZ, w: 0.9, h: 1.48, d: 0.9,
+      color: pal.facilitySide, topColor: pal.facilityFill, stroke: pal.deskStroke, lineWidth: 1.1
+    });
+    pushBox(queue, {
+      basis: basis, x: OUTDOOR_ELEVATOR_X - 0.47, y: 0.68, z: oElvZ, w: 0.04, h: 1.12, d: 0.54,
+      color: pal.windowGlass, stroke: pal.deskStroke, lineWidth: 1
+    });
+    // Monitor on the counter, screen facing the corridor
+    pushBox(queue, {
+      basis: basis, x: recX - 0.5, y: 1.2, z: recZ, w: 0.05, h: 0.3, d: 0.42,
+      color: pal.windowGlass, stroke: pal.deskStroke, lineWidth: 0.9
+    });
     var wallH = 1.9;
     var wallT = 0.16;
     var northLen = 5.8 - bounds.minX;
@@ -996,11 +1094,7 @@
 
     // Three Long Study Tables (M-01, M-02, M-03) split into 4 N-S row segments so painter's sort is exact
     var rowZs = [-2.4, -1.05, 0.3, 1.65];
-    var tablesSpec = [
-      { id: 'M-01', x: -4.0, isPilotTable: false, strips: ['P-02', 'P-01'] },
-      { id: 'M-02', x: -0.4, isPilotTable: false, strips: ['P-04', 'P-03'] },
-      { id: 'M-03', x: 3.2, isPilotTable: true, strips: ['P-06', 'P-05'] }
-    ];
+    var tablesSpec = LIBRARY_TABLES;
 
     var contextSeatColor = state.highContrast ? '#333333' : '#94a3b8';
     var contextBackColor = state.highContrast ? '#404040' : '#64748b';
@@ -1015,7 +1109,14 @@
       var tbl = tablesSpec[ti];
       var tTop = tbl.isPilotTable ? pilotTableTop : contextTableTop;
       var tSide = tbl.isPilotTable ? pilotTableSide : contextTableSide;
-      var tStroke = tbl.isPilotTable ? pal.deskStroke : pal.wallStroke;
+      var tSelected = state.selectedId === tbl.id;
+      var tHovered = state.hoveredId === tbl.id;
+      var tStroke = tSelected ? pal.selectedRing : (tHovered ? pal.hoverRing : (tbl.isPilotTable ? pal.deskStroke : pal.wallStroke));
+      var tWidthBoost = (tSelected || tHovered) ? 1.0 : 0;
+      // Only the pilot table (M-03) is clickable; context tables M-01/M-02 stay decorative
+      var tPayload = tbl.isPilotTable
+        ? { id: tbl.id, itemType: 'table', item: tableItem(tbl) }
+        : null;
 
       // 4 corner legs of each long table
       var tLegs = [
@@ -1035,7 +1136,8 @@
           d: 0.08,
           color: pal.deskLeg,
           stroke: tStroke,
-          lineWidth: 0.8
+          lineWidth: 0.8 + tWidthBoost,
+          hitInfo: tPayload
         });
       }
 
@@ -1053,7 +1155,8 @@
           color: tSide,
           topColor: tTop,
           stroke: tStroke,
-          lineWidth: tbl.isPilotTable ? 1.2 : 0.9
+          lineWidth: (tbl.isPilotTable ? 1.2 : 0.9) + tWidthBoost,
+          hitInfo: tPayload
         });
 
         // Overhead / central spine channel
@@ -1341,7 +1444,26 @@
       font: '600 9.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
       height: 16
     });
-    drawWorldBadge(ctx, { x: -4.1, y: 0.06, z: 3.25 }, 'CIRCULATION AREA', basis, {
+    var recBadgeEnt = findFacilityByTypeOrId('entrance', 'FAC-ENT');
+    drawWorldBadge(ctx, {
+      x: (recBadgeEnt ? recBadgeEnt.pos.x : -6.6) + RECEPTION_OFFSET_X - 0.6,
+      y: 1.75,
+      z: bounds.maxZ + RECEPTION_OFFSET_Z
+    }, 'ℹ DANIŞMA / INFO', basis, {
+      bg: pal.facilityFill, border: pal.deskStroke, color: '#ffffff',
+      font: '700 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+      height: 18
+    });
+    drawWorldBadge(ctx, {
+      x: OUTDOOR_ELEVATOR_X,
+      y: 1.85,
+      z: bounds.maxZ + (EAST_ROAD_Z0 + EAST_ROAD_Z1) * 0.5
+    }, '🛗 ASANSÖR / ELEVATOR', basis, {
+      bg: pal.facilityFill, border: pal.deskStroke, color: '#ffffff',
+      font: '700 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+      height: 18
+    });
+    drawWorldBadge(ctx, { x: -1.6, y: 0.06, z: 4.45 }, 'CIRCULATION AREA', basis, {
       bg: mutedLabelBg, border: pal.wallStroke, color: mutedLabelCol,
       font: '600 9.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
       height: 16
@@ -1380,17 +1502,22 @@
     var boxRes = null;
 
     if (fType === 'entrance') {
-      // Twin portal pillars + overhead lintel
+      // Twin portal pillars + overhead lintel; the portal spans East-West (opening faces North-South)
+      var ox = 0.36;
+      var oz = 0;
+      var pw = 0.14;
+      var pd = 0.18;
       pushBox(queue, {
-        basis: basis, x: pos.x - 0.36, y: 0.65, z: pos.z, w: 0.14, h: 1.3, d: 0.18,
+        basis: basis, x: pos.x - ox, y: 0.65, z: pos.z - oz, w: pw, h: 1.3, d: pd,
         color: pal.facilitySide, topColor: pal.facilityFill, stroke: stroke, lineWidth: lw, hitInfo: hitPayload
       });
       pushBox(queue, {
-        basis: basis, x: pos.x + 0.36, y: 0.65, z: pos.z, w: 0.14, h: 1.3, d: 0.18,
+        basis: basis, x: pos.x + ox, y: 0.65, z: pos.z + oz, w: pw, h: 1.3, d: pd,
         color: pal.facilitySide, topColor: pal.facilityFill, stroke: stroke, lineWidth: lw, hitInfo: hitPayload
       });
       boxRes = pushBox(queue, {
-        basis: basis, x: pos.x, y: 1.32, z: pos.z, w: 0.92, h: 0.16, d: 0.22,
+        basis: basis, x: pos.x, y: 1.32, z: pos.z,
+        w: 0.92, h: 0.16, d: 0.22,
         color: pal.facilityFill, topColor: pal.facilityFill, stroke: stroke, lineWidth: lw, hitInfo: hitPayload
       });
     } else if (fType === 'ramp') {
@@ -1482,8 +1609,8 @@
     var plazaHub = { x: 0, z: -0.2 };
 
     var campusPaths = [
-      [lib.entrance, plazaHub],
-      [plazaHub, { x: 1.8, z: -0.6 }, ambar.entrance],
+      [plazaHub, { x: 1.8, z: -0.6 }, lib.entrance],
+      [ambar.entrance, plazaHub],
       [plazaHub, { x: -1.8, z: -0.6 }, factory.entrance]
     ];
 
@@ -1584,9 +1711,10 @@
         });
         pushBox(queue, {
           basis: basis,
-          x: b.pos_3d.x,
+          x: b.entrance.x,
           y: 0.78,
-          z: b.pos_3d.z - fp.d * 0.5 - 0.16,
+          // Awning sits on whichever face holds the entrance
+          z: b.entrance.z + (b.entrance.z > b.pos_3d.z ? 0.16 : -0.16),
           w: 1.5,
           h: 0.14,
           d: 0.36,
@@ -1796,7 +1924,8 @@
     else if (fType === 'pathway') icon = '➜';
 
     var shortId = (f.id || 'FAC').replace('FAC-', '');
-    var isPending = f.verification_status === 'pending_audit';
+    // WC-1 and PTH-1 are directions-only (no field audit), so they never show the pending-audit hourglass
+    var isPending = f.verification_status === 'pending_audit' && fType !== 'restroom' && fType !== 'pathway';
     var text = icon + ' ' + shortId + (isPending ? ' ⏳' : '');
 
     ctx.save();
@@ -1954,12 +2083,22 @@
       var f = found.item;
       lines.push({ text: f.id + ' · ' + (f.name || 'Accessibility Feature'), bold: true });
       lines.push({ text: '♿ Step-Free Feature: ' + (f.accessible !== false ? 'Accessible' : 'Limited') });
-      lines.push({
-        text: f.verification_status === 'verified'
-          ? '✓ Verified On-Site'
-          : '⏳ Pending On-Site Audit',
-        accent: f.verification_status !== 'verified'
-      });
+      var tipType = (f.type || '').toLowerCase();
+      if (tipType === 'restroom' || tipType === 'pathway') {
+        lines.push({ text: 'Click for directions' });
+      } else {
+        lines.push({
+          text: f.verification_status === 'verified'
+            ? '✓ Verified On-Site'
+            : '⏳ Pending On-Site Audit',
+          accent: f.verification_status !== 'verified'
+        });
+      }
+    } else if (found.itemType === 'table') {
+      var tb = found.item;
+      lines.push({ text: tb.name, bold: true });
+      lines.push({ text: 'Seats ' + tb.seats + '  |  ⚡ Power strips: ' + tb.strips.join(', ') });
+      lines.push({ text: tb.isPilotTable ? 'StudySpot pilot table (RL-21–RL-24)' : 'Context table (not in pilot)', accent: !tb.isPilotTable });
     } else if (found.itemType === 'campus_building') {
       var b = found.item;
       lines.push({ text: b.name + ' (' + b.role + ')', bold: true });
@@ -2012,6 +2151,11 @@
     for (i = 0; i < state.facilities.length; i++) {
       if (state.facilities[i] && state.facilities[i].id === id) {
         return { itemType: 'facility', item: state.facilities[i], index: i };
+      }
+    }
+    for (i = 0; i < LIBRARY_TABLES.length; i++) {
+      if (LIBRARY_TABLES[i].isPilotTable && LIBRARY_TABLES[i].id === id) {
+        return { itemType: 'table', item: tableItem(LIBRARY_TABLES[i]), index: i };
       }
     }
     for (i = 0; i < CAMPUS_BUILDINGS.length; i++) {
@@ -2409,7 +2553,9 @@
     setData: function (data) {
       var payload = data || {};
       state.desks = Array.isArray(payload.desks) ? payload.desks.slice() : [];
-      state.facilities = Array.isArray(payload.facilities) ? payload.facilities.slice() : [];
+      state.facilities = Array.isArray(payload.facilities)
+        ? payload.facilities.filter(function (f) { return !isRampFacility(f); })
+        : [];
       scheduleRender();
     },
 

@@ -50,12 +50,12 @@ For persistent SQLite storage in containerized deployments (such as Railway with
 | `/health` | `GET` | Health check returning `{"ok": true}` |
 | `/api/state` | `GET` | Current desks (`RL-21`–`RL-24`), facilities, and pilot metadata |
 | `/api/logs` | `GET` | Recent activity and audit log entries |
-| `/api/desks/<id>/checkin` | `POST` | Voluntary check-in (`duration_minutes`: `30`, `60`, `90`, `120`, `180`) |
+| `/api/desks/<id>/checkin` | `POST` | Voluntary check-in (`duration_minutes`: `30`–`180` in 15-minute steps: `30`, `45`, `60`, …, `180`) |
 | `/api/desks/<id>/checkout` | `POST` | Voluntary check-out or vacant report |
 | `/api/audit/verify` | `POST` | On-site physical verification update for a desk or facility |
 
 ### 6. Key Integrity & Scope Notes
-- **Voluntary QR check-in (not a reservation):** Check-in reports current occupancy and expires automatically (`30 / 60 / 90 / 120 / 180` min). No user accounts or personal data (PII) are collected.
+- **Voluntary QR check-in (not a reservation):** Check-in reports current occupancy and expires automatically (30–180 min in 15-minute steps). No user accounts or personal data (PII) are collected.
 - **Assigned Pilot Zone (Table M-03 East Side, 4 Seats):** Seeded with `RL-21`–`RL-24` (Seats 21–24 on the east side of Table M-03, served by tabletop power strips `P-06` and `P-05`, with `RL-24` designated as the wheelchair-accessible area) and 5 accessibility facilities (`FAC-ENT-1`, `FAC-RMP-1`, `FAC-ELV-1`, `FAC-WC-1`, `FAC-PTH-1`).
 - **Pending On-Site Verification:** All seeded items start as `pending_audit` until physical measurements (knee clearance, socket live test, ramp/entrance dimensions) are verified in Rectorate Library via the Field Audit tab (`POST /api/audit/verify`).
 
