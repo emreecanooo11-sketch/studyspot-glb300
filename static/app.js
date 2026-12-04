@@ -138,6 +138,7 @@
       ownerReportedBanner: 'Your desk {id} was reported vacant. Scan the QR code on the desk and tap "I\'m here" by {time}. Otherwise the desk is released and this device cannot check in for {cool} minutes.',
       endedByReportBanner: 'Your session at {id} ended because a vacant report was not answered. This device can check in again after {time}.',
       cooldownMsg: 'This device can check in again after {time} (an earlier vacant report was not answered).',
+      oneDeskMsg: 'You are already checked in at {id}. Check out there first — one desk per device.',
       openDeskQrBtn: 'Open desk QR page',
       notifTitle: 'StudySpot: your desk was reported vacant',
       auditSavedMsg: 'Saved on-site audit update for {id}.',
@@ -279,6 +280,7 @@
       ownerReportedBanner: '{id} masan boş bildirildi. {time} saatine kadar masadaki QR kodu okutup "Buradayım"a bas. Aksi halde masa boşaltılır ve bu cihaz {cool} dakika check-in yapamaz.',
       endedByReportBanner: '{id} oturumun, boş bildirimi yanıtlanmadığı için sonlandırıldı. Bu cihaz {time} saatinden sonra tekrar check-in yapabilir.',
       cooldownMsg: 'Bu cihaz {time} saatinden sonra tekrar check-in yapabilir (önceki bir boş bildirimi yanıtlanmadı).',
+      oneDeskMsg: 'Zaten {id} masasında check-in yapmışsın. Önce oradan check-out yap — bir cihaz, bir masa.',
       openDeskQrBtn: 'Masanın QR sayfasını aç',
       notifTitle: 'StudySpot: masan boş bildirildi',
       auditSavedMsg: '{id} için saha doğrulama kaydı güncellendi.',
@@ -1640,6 +1642,15 @@
   }
 
   function checkInDesk(deskId, durationMinutes) {
+    var ms = state.mySession;
+    if (ms && (ms.state === 'active' || ms.state === 'reported') && ms.desk_id !== deskId) {
+      setBanner(t('oneDeskMsg', { id: ms.desk_id }), 'error');
+      return Promise.resolve();
+    }
+    if (ms && ms.state === 'ended_by_report' && ms.cooldown_until) {
+      setBanner(t('cooldownMsg', { time: formatClock(ms.cooldown_until) }), 'error');
+      return Promise.resolve();
+    }
     askNotificationPermission();
     return postJson('/api/desks/' + encodeURIComponent(deskId) + '/checkin', {
       duration_minutes: durationMinutes,

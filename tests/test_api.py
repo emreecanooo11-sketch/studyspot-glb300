@@ -387,6 +387,47 @@ class StudySpotDBAndAPITests(unittest.TestCase):
         self.assertEqual(metrics["report_rejected"], 2)  # expiring_soon + already_reported
         self.assertEqual(metrics["presence_confirmed"], 1)
 
+    def test_one_active_desk_per_device(self) -> None:
+        t0 = datetime(2026, 12, 4, 9, 0, 0, tzinfo=timezone.utc)
+        _, token = db.checkin_desk("RL-21", 60, db_path=self.db_path, now=t0)
+        # Same device cannot take a second desk while the first is active
+        with self.assertRaises(db.ConflictError):
+            db.checkin_desk("RL-22", 60, db_path=self.db_path, now=t0, session_token=token)
+        state = db.get_state(db_path=self.db_path, now=t0)
+        self.assertEqual(state["desks"][1]["status"], "available")
+        # Over HTTP it is a 409
+        status, _, _ = self._request(
+            "POST", "/api/desks/RL-22/checkin", {"duration_minutes": 60, "session_token": token}
+        )
+        self.assertEqual(status, 409)
+        # Still blocked while the first desk has an open vacant report
+        db.report_vacant("RL-21", db_path=self.db_path, now=t0 + timedelta(minutes=5))
+        with self.assertRaises(db.ConflictError):
+            db.checkin_desk(
+                "RL-22", 60, db_path=self.db_path,
+                now=t0 + timedelta(minutes=6), session_token=token,
+            )
+        # After checking out, the device can take another desk
+        db.checkout_desk("RL-21", db_path=self.db_path, now=t0 + timedelta(minutes=7), session_token=token)
+        desk, _ = db.checkin_desk(
+            "RL-22", 60, db_path=self.db_path,
+            now=t0 + timedelta(minutes=8), session_token=token,
+        )
+        self.assertEqual(desk["status"], "occupied")
+
+    def test_report_timings_env_override(self) -> None:
+        self.assertEqual(db._minutes_from_env("STUDYSPOT_TEST_UNSET_VAR", 30), 30)
+        os.environ["STUDYSPOT_TEST_TIMING"] = "2"
+        os.environ["STUDYSPOT_TEST_BAD"] = "abc"
+        os.environ["STUDYSPOT_TEST_ZERO"] = "0"
+        try:
+            self.assertEqual(db._minutes_from_env("STUDYSPOT_TEST_TIMING", 30), 2)
+            self.assertEqual(db._minutes_from_env("STUDYSPOT_TEST_BAD", 30), 30)
+            self.assertEqual(db._minutes_from_env("STUDYSPOT_TEST_ZERO", 60), 60)
+        finally:
+            for k in ("STUDYSPOT_TEST_TIMING", "STUDYSPOT_TEST_BAD", "STUDYSPOT_TEST_ZERO"):
+                os.environ.pop(k, None)
+
     def test_migration_adds_report_columns_to_existing_db(self) -> None:
         import sqlite3
 

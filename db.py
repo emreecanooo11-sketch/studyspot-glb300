@@ -24,8 +24,17 @@ ALLOWED_CHECKOUT_REASONS = ("user_checkout",)
 # device gets a soft check-in cooldown. There are no user accounts, so the
 # cooldown is keyed on a SHA-256 hash of the expired session token and is
 # trivially bypassable (e.g. private browsing); this is documented, not hidden.
-REPORT_GRACE_MINUTES = 30
-DEVICE_COOLDOWN_MINUTES = 60
+def _minutes_from_env(name: str, default: int) -> int:
+    # Optional override for field tests (e.g. 2 minutes); production keeps the defaults.
+    try:
+        value = int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+    return value if value >= 1 else default
+
+
+REPORT_GRACE_MINUTES = _minutes_from_env("STUDYSPOT_REPORT_GRACE_MINUTES", 30)
+DEVICE_COOLDOWN_MINUTES = _minutes_from_env("STUDYSPOT_DEVICE_COOLDOWN_MINUTES", 60)
 REPORT_LOG_EVENTS = (
     "vacant_report",
     "presence_confirmed",
@@ -675,6 +684,18 @@ def checkin_desk(
                         "Your last session ended after an unanswered vacant report. "
                         f"Check-in from this device is paused until {cooldown['cooldown_until']}.",
                         cooldown["cooldown_until"],
+                    )
+
+            if caller_token:
+                other = conn.execute(
+                    "SELECT id FROM desks WHERE session_token = ? AND status = 'occupied' AND id != ?",
+                    (caller_token, desk_id),
+                ).fetchone()
+                if other is not None:
+                    conn.commit()
+                    raise ConflictError(
+                        f"This device already has an active session at {other['id']}. "
+                        "Check out there first (one desk per device)."
                     )
 
             renewing = False
