@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import secrets
 import sqlite3
@@ -14,7 +15,23 @@ DEFAULT_DB_PATH = os.path.join(BASE_DIR, "studyspot.db")
 
 # 30 min to 3 h in 15-minute steps: 30, 45, 60, 75, ..., 180
 ALLOWED_DURATIONS = tuple(range(30, 181, 15))
-ALLOWED_CHECKOUT_REASONS = ("user_checkout", "vacant_report")
+ALLOWED_CHECKOUT_REASONS = ("user_checkout",)
+
+# Vacant-desk report flow (Week 3 report plan, implemented 2 Dec 2026):
+# a report does NOT free the desk immediately. The occupant gets
+# REPORT_GRACE_MINUTES to confirm presence ("I'm here") from the device that
+# checked in. If nobody confirms, the desk is released and that session's
+# device gets a soft check-in cooldown. There are no user accounts, so the
+# cooldown is keyed on a SHA-256 hash of the expired session token and is
+# trivially bypassable (e.g. private browsing); this is documented, not hidden.
+REPORT_GRACE_MINUTES = 30
+DEVICE_COOLDOWN_MINUTES = 60
+REPORT_LOG_EVENTS = (
+    "vacant_report",
+    "presence_confirmed",
+    "report_timeout",
+    "report_rejected",
+)
 ALLOWED_OUTLET_REACHABILITY = ("accessible", "difficult", "none")
 ALLOWED_VERIFICATION_STATUSES = ("pending_audit", "verified")
 
@@ -141,6 +158,34 @@ class NotFoundError(LookupError):
     """Raised when a requested desk or facility does not exist."""
 
 
+class ConflictError(RuntimeError):
+    """Raised when an action does not fit the desk's current state (HTTP 409)."""
+
+
+class ForbiddenError(PermissionError):
+    """Raised when the caller does not hold the desk's session token (HTTP 403)."""
+
+
+class CooldownError(RuntimeError):
+    """Raised when this device's last session ended by an unanswered report (HTTP 429)."""
+
+    def __init__(self, message: str, cooldown_until: str) -> None:
+        super().__init__(message)
+        self.cooldown_until = cooldown_until
+
+
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _clean_token(value: Any) -> Optional[str]:
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or len(value) > 128:
+        raise ValidationError("session_token must be a string")
+    return value
+
+
 def resolve_db_path(db_path: Optional[str] = None) -> str:
     """Return the configured SQLite database file path."""
     if db_path:
@@ -239,8 +284,22 @@ def _ensure_schema_and_seed(conn: sqlite3.Connection) -> None:
             details TEXT NOT NULL,
             created_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS session_cooldowns (
+            token_hash TEXT PRIMARY KEY,
+            desk_id TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            cooldown_until TEXT NOT NULL
+        );
         """
     )
+
+    # Non-destructive migration: add vacant-report columns to existing DBs.
+    desk_columns = {row[1] for row in conn.execute("PRAGMA table_info(desks)")}
+    for column in ("reported_at", "report_deadline"):
+        if column not in desk_columns:
+            conn.execute(f"ALTER TABLE desks ADD COLUMN {column} TEXT NULL")
 
     desk_count = conn.execute("SELECT COUNT(*) FROM desks").fetchone()[0]
     if desk_count == 0:
@@ -325,7 +384,67 @@ def _insert_log(
     )
 
 
+_RELEASE_DESK_SQL = """
+    UPDATE desks
+    SET status = 'available',
+        checked_in_at = NULL,
+        expires_at = NULL,
+        duration_minutes = NULL,
+        session_token = NULL,
+        reported_at = NULL,
+        report_deadline = NULL
+    WHERE id = ?
+"""
+
+
+def _sweep_reports_conn(conn: sqlite3.Connection, now_dt: datetime) -> List[str]:
+    """Release desks whose vacant-report window ended without a presence confirmation."""
+    now_iso = format_iso(now_dt)
+    conn.execute(
+        "DELETE FROM session_cooldowns WHERE cooldown_until <= ?", (now_iso,)
+    )
+    rows = conn.execute(
+        """
+        SELECT id, session_token, report_deadline
+        FROM desks
+        WHERE status = 'occupied' AND report_deadline IS NOT NULL
+        ORDER BY id ASC
+        """
+    ).fetchall()
+
+    released: List[str] = []
+    for row in rows:
+        deadline_dt = parse_iso(row["report_deadline"])
+        if deadline_dt > now_dt:
+            continue
+        desk_id = row["id"]
+        conn.execute(_RELEASE_DESK_SQL, (desk_id,))
+        cooldown_until = format_iso(
+            deadline_dt + timedelta(minutes=DEVICE_COOLDOWN_MINUTES)
+        )
+        if row["session_token"] and cooldown_until > now_iso:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO session_cooldowns
+                    (token_hash, desk_id, reason, created_at, cooldown_until)
+                VALUES (?, ?, 'report_timeout', ?, ?)
+                """,
+                (_hash_token(row["session_token"]), desk_id, now_iso, cooldown_until),
+            )
+        _insert_log(
+            conn,
+            "report_timeout",
+            desk_id,
+            f"No presence confirmation by {row['report_deadline']}; desk released, "
+            f"device check-in cooldown until {cooldown_until}",
+            now_iso,
+        )
+        released.append(desk_id)
+    return released
+
+
 def _sweep_expired_conn(conn: sqlite3.Connection, now_dt: datetime) -> List[str]:
+    _sweep_reports_conn(conn, now_dt)
     now_iso = format_iso(now_dt)
     rows = conn.execute(
         """
@@ -341,18 +460,7 @@ def _sweep_expired_conn(conn: sqlite3.Connection, now_dt: datetime) -> List[str]
         exp_dt = parse_iso(row["expires_at"])
         if exp_dt <= now_dt:
             desk_id = row["id"]
-            conn.execute(
-                """
-                UPDATE desks
-                SET status = 'available',
-                    checked_in_at = NULL,
-                    expires_at = NULL,
-                    duration_minutes = NULL,
-                    session_token = NULL
-                WHERE id = ?
-                """,
-                (desk_id,),
-            )
+            conn.execute(_RELEASE_DESK_SQL, (desk_id,))
             _insert_log(
                 conn,
                 "auto_expired",
@@ -370,6 +478,13 @@ def _row_to_desk(row: sqlite3.Row, now_dt: datetime) -> Dict[str, Any]:
         exp_dt = parse_iso(row["expires_at"])
         remaining_seconds = max(0, int((exp_dt - now_dt).total_seconds()))
 
+    report_deadline = row["report_deadline"] if row["status"] == "occupied" else None
+    report_remaining_seconds = 0
+    if report_deadline:
+        report_remaining_seconds = max(
+            0, int((parse_iso(report_deadline) - now_dt).total_seconds())
+        )
+
     return {
         "id": row["id"],
         "label": row["label"],
@@ -379,6 +494,10 @@ def _row_to_desk(row: sqlite3.Row, now_dt: datetime) -> Dict[str, Any]:
         "expires_at": row["expires_at"],
         "duration_minutes": row["duration_minutes"],
         "remaining_seconds": remaining_seconds,
+        "report_pending": bool(report_deadline),
+        "reported_at": row["reported_at"] if report_deadline else None,
+        "report_deadline": report_deadline,
+        "report_remaining_seconds": report_remaining_seconds,
         "has_outlet": bool(row["has_outlet"]),
         "outlet_reachability": row["outlet_reachability"],
         "outlet_note": row["outlet_note"],
@@ -453,7 +572,19 @@ def get_state(
             _sweep_expired_conn(conn, now_dt)
             desk_rows = conn.execute("SELECT * FROM desks ORDER BY id ASC").fetchall()
             fac_rows = conn.execute("SELECT * FROM facilities ORDER BY id ASC").fetchall()
+            metric_rows = conn.execute(
+                f"""
+                SELECT event_type, COUNT(*) AS n FROM session_logs
+                WHERE event_type IN ({",".join("?" for _ in REPORT_LOG_EVENTS)})
+                GROUP BY event_type
+                """,
+                REPORT_LOG_EVENTS,
+            ).fetchall()
             conn.commit()
+
+    report_metrics = {event: 0 for event in REPORT_LOG_EVENTS}
+    for row in metric_rows:
+        report_metrics[row["event_type"]] = int(row["n"])
 
     desks = [_row_to_desk(row, now_dt) for row in desk_rows]
     facilities = [_row_to_facility(row) for row in fac_rows]
@@ -475,12 +606,27 @@ def get_state(
             "total_desks": len(desks),
             "available_desks": available_desks,
             "occupied_desks": occupied_desks,
+            "reported_desks": sum(1 for d in desks if d["report_pending"]),
             "accessible_desks": accessible_desks,
             "outlet_desks": outlet_desks,
             "verified_items": verified_items,
             "total_auditable_items": len(desks) + len(facilities),
         },
+        "report_policy": {
+            "grace_minutes": REPORT_GRACE_MINUTES,
+            "device_cooldown_minutes": DEVICE_COOLDOWN_MINUTES,
+        },
+        # Counts of logged events only; they do not measure whether reports were true.
+        "report_metrics": report_metrics,
     }
+
+
+def _fetch_desk(conn: sqlite3.Connection, desk_id: str) -> sqlite3.Row:
+    row = conn.execute("SELECT * FROM desks WHERE id = ?", (desk_id,)).fetchone()
+    if row is None:
+        conn.commit()
+        raise NotFoundError(f"Unknown desk: {desk_id}")
+    return row
 
 
 def checkin_desk(
@@ -488,8 +634,14 @@ def checkin_desk(
     duration_minutes: Any = 60,
     db_path: Optional[str] = None,
     now: Optional[Union[datetime, str, float, int]] = None,
+    session_token: Any = None,
 ) -> Tuple[Dict[str, Any], str]:
-    """Check in to a desk for an allowed duration and return (desk, session_token)."""
+    """Check in to a desk for an allowed duration and return (desk, session_token).
+
+    ``session_token`` is the caller's current or most recent token, if any. It is
+    used to renew the caller's own session and to apply the device cooldown after
+    an unanswered vacant report. An occupied desk cannot be taken over (409).
+    """
     if isinstance(duration_minutes, bool) or not isinstance(duration_minutes, int):
         raise ValidationError(
             f"duration_minutes must be an integer in {ALLOWED_DURATIONS}"
@@ -500,24 +652,49 @@ def checkin_desk(
         raise ValidationError(
             f"duration_minutes must be one of {ALLOWED_DURATIONS}, got {duration}"
         )
+    caller_token = _clean_token(session_token)
 
     now_dt = normalize_now(now)
     now_iso = format_iso(now_dt)
     expires_iso = format_iso(now_dt + timedelta(minutes=duration))
-    session_token = secrets.token_urlsafe(16)
 
     with _DB_LOCK:
         with _connect(db_path) as conn:
             _ensure_schema_and_seed(conn)
             _sweep_expired_conn(conn, now_dt)
+            existing = _fetch_desk(conn, desk_id)
 
-            existing = conn.execute(
-                "SELECT * FROM desks WHERE id = ?", (desk_id,)
-            ).fetchone()
-            if existing is None:
-                conn.commit()
-                raise NotFoundError(f"Unknown desk: {desk_id}")
+            if caller_token:
+                cooldown = conn.execute(
+                    "SELECT cooldown_until FROM session_cooldowns WHERE token_hash = ? AND cooldown_until > ?",
+                    (_hash_token(caller_token), now_iso),
+                ).fetchone()
+                if cooldown is not None:
+                    conn.commit()
+                    raise CooldownError(
+                        "Your last session ended after an unanswered vacant report. "
+                        f"Check-in from this device is paused until {cooldown['cooldown_until']}.",
+                        cooldown["cooldown_until"],
+                    )
 
+            renewing = False
+            if existing["status"] == "occupied":
+                is_owner = bool(caller_token) and caller_token == existing["session_token"]
+                if not is_owner:
+                    conn.commit()
+                    raise ConflictError(
+                        f"Desk {desk_id} is checked in until {existing['expires_at']}. "
+                        "If it is physically empty, use Report vacant."
+                    )
+                if existing["report_deadline"]:
+                    conn.commit()
+                    raise ConflictError(
+                        "This desk was reported vacant. Confirm you are here from the "
+                        "desk's QR page instead of checking in again."
+                    )
+                renewing = True
+
+            token = caller_token if renewing else secrets.token_urlsafe(16)
             conn.execute(
                 """
                 UPDATE desks
@@ -525,24 +702,24 @@ def checkin_desk(
                     checked_in_at = ?,
                     expires_at = ?,
                     duration_minutes = ?,
-                    session_token = ?
+                    session_token = ?,
+                    reported_at = NULL,
+                    report_deadline = NULL
                 WHERE id = ?
                 """,
-                (now_iso, expires_iso, duration, session_token, desk_id),
+                (now_iso, expires_iso, duration, token, desk_id),
             )
             _insert_log(
                 conn,
-                "checkin",
+                "checkin_renewed" if renewing else "checkin",
                 desk_id,
-                f"Checked in for {duration} min (expires {expires_iso})",
+                f"{'Renewed' if renewing else 'Checked in'} for {duration} min (expires {expires_iso})",
                 now_iso,
             )
-            updated = conn.execute(
-                "SELECT * FROM desks WHERE id = ?", (desk_id,)
-            ).fetchone()
+            updated = _fetch_desk(conn, desk_id)
             conn.commit()
 
-    return _row_to_desk(updated, now_dt), session_token
+    return _row_to_desk(updated, now_dt), token
 
 
 def checkout_desk(
@@ -550,16 +727,23 @@ def checkout_desk(
     reason: Any = "user_checkout",
     db_path: Optional[str] = None,
     now: Optional[Union[datetime, str, float, int]] = None,
+    session_token: Any = None,
 ) -> Dict[str, Any]:
-    """Clear desk occupancy and log checkout or vacant report."""
+    """Release the caller's own desk. Requires the session token from check-in."""
     if reason is None or reason == "":
         clean_reason = "user_checkout"
+    elif reason == "vacant_report":
+        raise ValidationError(
+            "Vacant reports no longer release a desk directly; "
+            "use POST /api/desks/<id>/report"
+        )
     elif isinstance(reason, str) and reason in ALLOWED_CHECKOUT_REASONS:
         clean_reason = reason
     else:
         raise ValidationError(
             f"reason must be one of {ALLOWED_CHECKOUT_REASONS}, got {reason!r}"
         )
+    caller_token = _clean_token(session_token)
 
     now_dt = normalize_now(now)
     now_iso = format_iso(now_dt)
@@ -568,40 +752,182 @@ def checkout_desk(
         with _connect(db_path) as conn:
             _ensure_schema_and_seed(conn)
             _sweep_expired_conn(conn, now_dt)
+            existing = _fetch_desk(conn, desk_id)
 
-            existing = conn.execute(
-                "SELECT * FROM desks WHERE id = ?", (desk_id,)
-            ).fetchone()
-            if existing is None:
+            if existing["status"] != "occupied":
                 conn.commit()
-                raise NotFoundError(f"Unknown desk: {desk_id}")
+                raise ConflictError(f"Desk {desk_id} is not checked in")
+            if not caller_token or caller_token != existing["session_token"]:
+                conn.commit()
+                raise ForbiddenError(
+                    "Only the device that checked in can check out. "
+                    "If the desk is empty, use Report vacant."
+                )
 
-            prev_status = existing["status"]
-            conn.execute(
-                """
-                UPDATE desks
-                SET status = 'available',
-                    checked_in_at = NULL,
-                    expires_at = NULL,
-                    duration_minutes = NULL,
-                    session_token = NULL
-                WHERE id = ?
-                """,
-                (desk_id,),
-            )
+            had_report = bool(existing["report_deadline"])
+            conn.execute(_RELEASE_DESK_SQL, (desk_id,))
             _insert_log(
                 conn,
                 clean_reason,
                 desk_id,
-                f"Desk released via {clean_reason} (previous status: {prev_status})",
+                "Desk released by its occupant"
+                + (" during an open vacant report" if had_report else ""),
                 now_iso,
             )
-            updated = conn.execute(
-                "SELECT * FROM desks WHERE id = ?", (desk_id,)
-            ).fetchone()
+            updated = _fetch_desk(conn, desk_id)
             conn.commit()
 
     return _row_to_desk(updated, now_dt)
+
+
+def report_vacant(
+    desk_id: str,
+    db_path: Optional[str] = None,
+    now: Optional[Union[datetime, str, float, int]] = None,
+    session_token: Any = None,
+) -> Dict[str, Any]:
+    """Open a vacant report: the occupant gets REPORT_GRACE_MINUTES to confirm presence."""
+    caller_token = _clean_token(session_token)
+    now_dt = normalize_now(now)
+    now_iso = format_iso(now_dt)
+
+    with _DB_LOCK:
+        with _connect(db_path) as conn:
+            _ensure_schema_and_seed(conn)
+            _sweep_expired_conn(conn, now_dt)
+            existing = _fetch_desk(conn, desk_id)
+
+            def reject(code: str, message: str) -> None:
+                _insert_log(conn, "report_rejected", desk_id, f"{code}: {message}", now_iso)
+                conn.commit()
+                raise ConflictError(message)
+
+            if existing["status"] != "occupied":
+                conn.commit()
+                raise ConflictError(f"Desk {desk_id} is already shown as available")
+            if caller_token and caller_token == existing["session_token"]:
+                conn.commit()
+                raise ConflictError("This is your own session; use Check out instead")
+            if existing["report_deadline"]:
+                reject(
+                    "already_reported",
+                    f"Desk {desk_id} was already reported; the occupant has until "
+                    f"{existing['report_deadline']} to confirm.",
+                )
+            remaining = (parse_iso(existing["expires_at"]) - now_dt).total_seconds()
+            if remaining <= REPORT_GRACE_MINUTES * 60:
+                minutes_left = max(1, int(remaining // 60))
+                reject(
+                    "expiring_soon",
+                    f"Desk {desk_id} is released automatically in about {minutes_left} min, "
+                    "so a report is not needed.",
+                )
+
+            deadline_iso = format_iso(now_dt + timedelta(minutes=REPORT_GRACE_MINUTES))
+            conn.execute(
+                "UPDATE desks SET reported_at = ?, report_deadline = ? WHERE id = ?",
+                (now_iso, deadline_iso, desk_id),
+            )
+            _insert_log(
+                conn,
+                "vacant_report",
+                desk_id,
+                f"Reported vacant; occupant can confirm presence until {deadline_iso}",
+                now_iso,
+            )
+            updated = _fetch_desk(conn, desk_id)
+            conn.commit()
+
+    return _row_to_desk(updated, now_dt)
+
+
+def confirm_presence(
+    desk_id: str,
+    session_token: Any,
+    db_path: Optional[str] = None,
+    now: Optional[Union[datetime, str, float, int]] = None,
+) -> Dict[str, Any]:
+    """Close an open vacant report as the occupant ("I'm here")."""
+    caller_token = _clean_token(session_token)
+    now_dt = normalize_now(now)
+    now_iso = format_iso(now_dt)
+
+    with _DB_LOCK:
+        with _connect(db_path) as conn:
+            _ensure_schema_and_seed(conn)
+            _sweep_expired_conn(conn, now_dt)
+            existing = _fetch_desk(conn, desk_id)
+
+            if existing["status"] != "occupied":
+                conn.commit()
+                raise ConflictError(
+                    f"Desk {desk_id} is no longer checked in (the report window may have ended)"
+                )
+            if not caller_token or caller_token != existing["session_token"]:
+                conn.commit()
+                raise ForbiddenError("Only the device that checked in can confirm presence")
+            if not existing["report_deadline"]:
+                conn.commit()
+                raise ConflictError(f"There is no open vacant report for desk {desk_id}")
+
+            conn.execute(
+                "UPDATE desks SET reported_at = NULL, report_deadline = NULL WHERE id = ?",
+                (desk_id,),
+            )
+            _insert_log(
+                conn,
+                "presence_confirmed",
+                desk_id,
+                f"Occupant confirmed presence (report opened {existing['reported_at']})",
+                now_iso,
+            )
+            updated = _fetch_desk(conn, desk_id)
+            conn.commit()
+
+    return _row_to_desk(updated, now_dt)
+
+
+def session_status(
+    session_token: Any,
+    db_path: Optional[str] = None,
+    now: Optional[Union[datetime, str, float, int]] = None,
+) -> Dict[str, Any]:
+    """Tell the device holding a token what happened to its session."""
+    caller_token = _clean_token(session_token)
+    if not caller_token:
+        raise ValidationError("session_token is required")
+    now_dt = normalize_now(now)
+    now_iso = format_iso(now_dt)
+
+    with _DB_LOCK:
+        with _connect(db_path) as conn:
+            _ensure_schema_and_seed(conn)
+            _sweep_expired_conn(conn, now_dt)
+            row = conn.execute(
+                "SELECT * FROM desks WHERE session_token = ?", (caller_token,)
+            ).fetchone()
+            cooldown = conn.execute(
+                "SELECT desk_id, cooldown_until FROM session_cooldowns WHERE token_hash = ? AND cooldown_until > ?",
+                (_hash_token(caller_token), now_iso),
+            ).fetchone()
+            conn.commit()
+
+    if row is not None and row["status"] == "occupied":
+        desk = _row_to_desk(row, now_dt)
+        return {
+            "state": "reported" if desk["report_pending"] else "active",
+            "desk_id": desk["id"],
+            "expires_at": desk["expires_at"],
+            "report_deadline": desk["report_deadline"],
+            "report_remaining_seconds": desk["report_remaining_seconds"],
+        }
+    if cooldown is not None:
+        return {
+            "state": "ended_by_report",
+            "desk_id": cooldown["desk_id"],
+            "cooldown_until": cooldown["cooldown_until"],
+        }
+    return {"state": "ended"}
 
 
 def _require_bool(value: Any, field_name: str) -> bool:

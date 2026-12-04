@@ -1841,7 +1841,7 @@
     var d = lbl.item;
     var isAvailable = d.status === 'available';
     var isPending = d.verification_status === 'pending_audit';
-    var statusText = isAvailable ? '✓ Free' : '● Busy';
+    var statusText = isAvailable ? '✓ Free' : d.report_pending ? '⚠ Reported' : '● Busy';
     if (!isAvailable && d.remaining_seconds > 0) {
       statusText += ' · ' + Math.ceil(d.remaining_seconds / 60) + 'm';
     }

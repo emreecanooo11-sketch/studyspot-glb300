@@ -149,6 +149,7 @@ class StudySpotDBAndAPITests(unittest.TestCase):
 
         # Valid check-ins for all allowed durations across RL-21..RL-24
         cycle_ids = ["RL-21", "RL-22", "RL-23", "RL-24", "RL-21"]
+        tokens = {}
         for desk_id, dur in zip(cycle_ids, (30, 45, 75, 180)):
             status, _, raw = self._request(
                 "POST", f"/api/desks/{desk_id}/checkin", {"duration_minutes": dur}
@@ -157,15 +158,24 @@ class StudySpotDBAndAPITests(unittest.TestCase):
             res = json.loads(raw.decode("utf-8"))
             self.assertTrue(res["ok"])
             self.assertTrue(res["session_token"])
+            tokens[desk_id] = res["session_token"]
             self.assertEqual(res["desk"]["status"], "occupied")
             self.assertEqual(res["desk"]["duration_minutes"], dur)
             self.assertGreater(res["desk"]["remaining_seconds"], (dur - 1) * 60)
             self.assertLessEqual(res["desk"]["remaining_seconds"], dur * 60)
 
-        # Default duration (60) when body is empty
-        status, _, raw = self._request("POST", "/api/desks/RL-24/checkin", {})
+        # An occupied desk cannot be taken over by another device
+        status, _, _ = self._request("POST", "/api/desks/RL-24/checkin", {})
+        self.assertEqual(status, 409)
+
+        # The occupant can renew; default duration (60) when none is given
+        status, _, raw = self._request(
+            "POST", "/api/desks/RL-24/checkin", {"session_token": tokens["RL-24"]}
+        )
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(raw.decode("utf-8"))["desk"]["duration_minutes"], 60)
+        res = json.loads(raw.decode("utf-8"))
+        self.assertEqual(res["desk"]["duration_minutes"], 60)
+        self.assertEqual(res["session_token"], tokens["RL-24"])
 
     def test_deterministic_auto_expiration_via_now_injection(self) -> None:
         t0 = datetime(2026, 11, 26, 10, 0, 0, tzinfo=timezone.utc)
@@ -195,10 +205,31 @@ class StudySpotDBAndAPITests(unittest.TestCase):
         self.assertEqual(logs[0]["event_type"], "auto_expired")
         self.assertEqual(logs[0]["item_id"], "RL-22")
 
-    def test_checkout_and_logs(self) -> None:
-        self._request("POST", "/api/desks/RL-23/checkin", {"duration_minutes": 90})
+    def test_checkout_requires_session_token_and_logs(self) -> None:
         status, _, raw = self._request(
-            "POST", "/api/desks/RL-23/checkout", {"reason": "vacant_report"}
+            "POST", "/api/desks/RL-23/checkin", {"duration_minutes": 90}
+        )
+        token = json.loads(raw.decode("utf-8"))["session_token"]
+
+        # Someone else (no token / wrong token) cannot check the desk out
+        status, _, _ = self._request("POST", "/api/desks/RL-23/checkout", {})
+        self.assertEqual(status, 403)
+        status, _, _ = self._request(
+            "POST", "/api/desks/RL-23/checkout", {"session_token": "not-the-token"}
+        )
+        self.assertEqual(status, 403)
+
+        # The old direct vacant_report checkout is gone; invalid reasons rejected
+        for reason in ("vacant_report", "invalid_reason"):
+            status, _, _ = self._request(
+                "POST",
+                "/api/desks/RL-23/checkout",
+                {"reason": reason, "session_token": token},
+            )
+            self.assertEqual(status, 400)
+
+        status, _, raw = self._request(
+            "POST", "/api/desks/RL-23/checkout", {"session_token": token}
         )
         self.assertEqual(status, 200)
         res = json.loads(raw.decode("utf-8"))
@@ -206,21 +237,193 @@ class StudySpotDBAndAPITests(unittest.TestCase):
         self.assertEqual(res["desk"]["status"], "available")
         self.assertEqual(res["desk"]["remaining_seconds"], 0)
 
-        # Invalid checkout reason
+        # Checking out an available desk is a conflict
         status, _, _ = self._request(
-            "POST", "/api/desks/RL-23/checkout", {"reason": "invalid_reason"}
+            "POST", "/api/desks/RL-23/checkout", {"session_token": token}
         )
-        self.assertEqual(status, 400)
+        self.assertEqual(status, 409)
 
         # Logs endpoint newest-first
         status, _, raw = self._request("GET", "/api/logs")
         self.assertEqual(status, 200)
         logs = json.loads(raw.decode("utf-8"))["logs"]
-        self.assertGreaterEqual(len(logs), 2)
-        self.assertEqual(logs[0]["event_type"], "vacant_report")
+        self.assertEqual(logs[0]["event_type"], "user_checkout")
         self.assertEqual(logs[0]["item_id"], "RL-23")
         self.assertEqual(logs[1]["event_type"], "checkin")
         self.assertEqual(logs[1]["item_id"], "RL-23")
+        # Tokens never appear in logs
+        self.assertNotIn(token, raw.decode("utf-8"))
+
+    def test_vacant_report_confirm_presence_keeps_desk(self) -> None:
+        t0 = datetime(2026, 12, 2, 9, 0, 0, tzinfo=timezone.utc)
+        _, token = db.checkin_desk("RL-21", 120, db_path=self.db_path, now=t0)
+
+        t1 = t0 + timedelta(minutes=20)
+        desk = db.report_vacant("RL-21", db_path=self.db_path, now=t1)
+        self.assertEqual(desk["status"], "occupied")
+        self.assertTrue(desk["report_pending"])
+        self.assertEqual(desk["report_remaining_seconds"], 30 * 60)
+        self.assertEqual(desk["report_deadline"], "2026-12-02T09:50:00Z")
+
+        state = db.get_state(db_path=self.db_path, now=t1)
+        self.assertEqual(state["summary"]["reported_desks"], 1)
+        self.assertNotIn("session_token", state["desks"][0])
+
+        # Only the occupant's token can confirm
+        with self.assertRaises(db.ForbiddenError):
+            db.confirm_presence("RL-21", "wrong", db_path=self.db_path, now=t1)
+        # The occupant cannot renew to dodge the report; must confirm instead
+        with self.assertRaises(db.ConflictError):
+            db.checkin_desk("RL-21", 60, db_path=self.db_path, now=t1, session_token=token)
+
+        status = db.session_status(token, db_path=self.db_path, now=t1)
+        self.assertEqual(status["state"], "reported")
+        self.assertEqual(status["desk_id"], "RL-21")
+
+        t2 = t1 + timedelta(minutes=29)
+        desk = db.confirm_presence("RL-21", token, db_path=self.db_path, now=t2)
+        self.assertEqual(desk["status"], "occupied")
+        self.assertFalse(desk["report_pending"])
+
+        # Past the old deadline the desk stays with its occupant
+        state = db.get_state(db_path=self.db_path, now=t0 + timedelta(minutes=60))
+        rl21 = next(d for d in state["desks"] if d["id"] == "RL-21")
+        self.assertEqual(rl21["status"], "occupied")
+        self.assertEqual(state["report_metrics"]["vacant_report"], 1)
+        self.assertEqual(state["report_metrics"]["presence_confirmed"], 1)
+        self.assertEqual(state["report_metrics"]["report_timeout"], 0)
+
+    def test_vacant_report_timeout_releases_desk_and_applies_cooldown(self) -> None:
+        t0 = datetime(2026, 12, 2, 9, 0, 0, tzinfo=timezone.utc)
+        _, token = db.checkin_desk("RL-24", 180, db_path=self.db_path, now=t0)
+        db.report_vacant("RL-24", db_path=self.db_path, now=t0 + timedelta(minutes=40))
+
+        # One second before the deadline: still held for the occupant
+        t_before = t0 + timedelta(minutes=70) - timedelta(seconds=1)
+        state = db.get_state(db_path=self.db_path, now=t_before)
+        self.assertEqual(state["desks"][3]["status"], "occupied")
+
+        t_deadline = t0 + timedelta(minutes=70)
+        state = db.get_state(db_path=self.db_path, now=t_deadline)
+        rl24 = next(d for d in state["desks"] if d["id"] == "RL-24")
+        self.assertEqual(rl24["status"], "available")
+        self.assertFalse(rl24["report_pending"])
+        self.assertEqual(state["report_metrics"]["report_timeout"], 1)
+        logs = db.get_logs(db_path=self.db_path, now=t_deadline)
+        self.assertEqual(logs[0]["event_type"], "report_timeout")
+
+        # The same device gets a 60-minute check-in cooldown on any desk
+        status = db.session_status(token, db_path=self.db_path, now=t_deadline)
+        self.assertEqual(status["state"], "ended_by_report")
+        self.assertEqual(status["cooldown_until"], "2026-12-02T11:10:00Z")
+        with self.assertRaises(db.CooldownError):
+            db.checkin_desk(
+                "RL-22", 60, db_path=self.db_path,
+                now=t_deadline + timedelta(minutes=5), session_token=token,
+            )
+        # Another device can take the freed desk straight away
+        db.checkin_desk("RL-24", 60, db_path=self.db_path, now=t_deadline)
+
+        # After the cooldown the device can check in again and the hash is purged
+        t_after = t_deadline + timedelta(minutes=60)
+        desk, _ = db.checkin_desk(
+            "RL-22", 60, db_path=self.db_path, now=t_after, session_token=token
+        )
+        self.assertEqual(desk["status"], "occupied")
+        self.assertEqual(
+            db.session_status(token, db_path=self.db_path, now=t_after)["state"], "ended"
+        )
+
+    def test_vacant_report_rejections_over_http(self) -> None:
+        # Report on an available desk
+        status, _, _ = self._request("POST", "/api/desks/RL-22/report", {})
+        self.assertEqual(status, 409)
+        status, _, _ = self._request("POST", "/api/desks/RL-99/report", {})
+        self.assertEqual(status, 404)
+
+        # 30-minute session: report would outlast it, so it is rejected
+        self._request("POST", "/api/desks/RL-22/checkin", {"duration_minutes": 30})
+        status, _, raw = self._request("POST", "/api/desks/RL-22/report", {})
+        self.assertEqual(status, 409)
+        self.assertIn("automatically", json.loads(raw.decode("utf-8"))["error"])
+
+        status, _, raw = self._request(
+            "POST", "/api/desks/RL-23/checkin", {"duration_minutes": 90}
+        )
+        token = json.loads(raw.decode("utf-8"))["session_token"]
+        # The occupant cannot report their own desk
+        status, _, _ = self._request(
+            "POST", "/api/desks/RL-23/report", {"session_token": token}
+        )
+        self.assertEqual(status, 409)
+        status, _, raw = self._request("POST", "/api/desks/RL-23/report", {})
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(raw.decode("utf-8"))["desk"]["report_pending"])
+        # A second report while one is open is rejected
+        status, _, _ = self._request("POST", "/api/desks/RL-23/report", {})
+        self.assertEqual(status, 409)
+
+        # Session status travels in the POST body
+        status, _, raw = self._request(
+            "POST", "/api/session/status", {"session_token": token}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw.decode("utf-8"))["session"]["state"], "reported")
+        status, _, _ = self._request("POST", "/api/session/status", {})
+        self.assertEqual(status, 400)
+
+        # Confirm over HTTP
+        status, _, _ = self._request("POST", "/api/desks/RL-23/confirm", {})
+        self.assertEqual(status, 403)
+        status, _, raw = self._request(
+            "POST", "/api/desks/RL-23/confirm", {"session_token": token}
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(raw.decode("utf-8"))["desk"]["report_pending"])
+
+        status, _, raw = self._request("GET", "/api/state")
+        metrics = json.loads(raw.decode("utf-8"))["report_metrics"]
+        self.assertEqual(metrics["vacant_report"], 1)
+        self.assertEqual(metrics["report_rejected"], 2)  # expiring_soon + already_reported
+        self.assertEqual(metrics["presence_confirmed"], 1)
+
+    def test_migration_adds_report_columns_to_existing_db(self) -> None:
+        import sqlite3
+
+        legacy = os.path.join(self.tmpdir.name, "legacy.db")
+        conn = sqlite3.connect(legacy)
+        conn.executescript(
+            """
+            CREATE TABLE desks (
+                id TEXT PRIMARY KEY, label TEXT NOT NULL, zone TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'available', checked_in_at TEXT NULL,
+                expires_at TEXT NULL, duration_minutes INTEGER NULL,
+                session_token TEXT NULL, has_outlet INTEGER NOT NULL DEFAULT 0,
+                outlet_reachability TEXT NOT NULL DEFAULT 'none',
+                outlet_note TEXT NOT NULL DEFAULT '',
+                wheelchair_accessible INTEGER NOT NULL DEFAULT 0,
+                verification_status TEXT NOT NULL DEFAULT 'pending_audit',
+                verified_by TEXT NOT NULL DEFAULT '', verified_at TEXT NULL,
+                pos_x REAL NOT NULL, pos_z REAL NOT NULL
+            );
+            INSERT INTO desks (id, label, zone, status, checked_in_at, expires_at,
+                duration_minutes, session_token, pos_x, pos_z)
+            VALUES ('RL-21', 'Seat 21', 'M-03', 'occupied', '2026-12-02T09:00:00Z',
+                '2026-12-02T11:00:00Z', 120, 'legacy-token', 0, 0);
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        db.init_db(legacy)
+        t = datetime(2026, 12, 2, 9, 30, 0, tzinfo=timezone.utc)
+        state = db.get_state(db_path=legacy, now=t)
+        rl21 = next(d for d in state["desks"] if d["id"] == "RL-21")
+        # Existing session survives the migration and can be reported
+        self.assertEqual(rl21["status"], "occupied")
+        self.assertFalse(rl21["report_pending"])
+        desk = db.report_vacant("RL-21", db_path=legacy, now=t)
+        self.assertTrue(desk["report_pending"])
 
     def test_audit_verify_desk_and_facility(self) -> None:
         # Verify a desk (RL-24 designated accessible seat)

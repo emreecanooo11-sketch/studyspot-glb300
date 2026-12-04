@@ -1091,3 +1091,39 @@ body {
   gap: 0.4rem;
   line-height: 1.45;
 }
+
+/* Vacant-desk report flow */
+.report-note {
+  margin: 0.25rem 0;
+  padding: 0.5rem 0.75rem;
+  border-left: 4px solid var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border-radius: 6px;
+  font-weight: 600;
+  flex-basis: 100%;
+}
+
+.session-notice {
+  margin-top: 0.75rem;
+  padding: 0.85rem 1rem;
+  border: 2px solid var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border-radius: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+}
+
+.session-notice[hidden] {
+  display: none;
+}
+
+.session-notice p {
+  margin: 0;
+  flex: 1 1 20rem;
+}

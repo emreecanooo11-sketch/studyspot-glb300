@@ -92,6 +92,81 @@ class StudySpotRequestHandler(BaseHTTPRequestHandler):
     def _send_error_json(self, status: int, message: str) -> None:
         self._send_json(status, {"ok": False, "error": message})
 
+    def _run_action(self, action: Any) -> None:
+        """Run a db action and map domain errors to HTTP status codes."""
+        try:
+            payload = action()
+        except db.ValidationError as exc:
+            self._send_error_json(HTTPStatus.BAD_REQUEST, str(exc))
+            return
+        except db.NotFoundError as exc:
+            self._send_error_json(HTTPStatus.NOT_FOUND, str(exc))
+            return
+        except db.ForbiddenError as exc:
+            self._send_error_json(HTTPStatus.FORBIDDEN, str(exc))
+            return
+        except db.ConflictError as exc:
+            self._send_error_json(HTTPStatus.CONFLICT, str(exc))
+            return
+        except db.CooldownError as exc:
+            self._send_json(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                {"ok": False, "error": str(exc), "cooldown_until": exc.cooldown_until},
+            )
+            return
+        self._send_json(HTTPStatus.OK, payload)
+
+    def _handle_desk_action(self, path: str, body: Dict[str, Any]) -> None:
+        inner = path[len("/api/desks/") :].strip("/")
+        parts = inner.split("/")
+        if len(parts) != 2 or not parts[0]:
+            self._send_error_json(HTTPStatus.NOT_FOUND, f"Not found: {path}")
+            return
+        desk_id, action = unquote(parts[0]), parts[1]
+        db_path = self.server.db_path
+        token = body.get("session_token")
+
+        if action == "checkin":
+            def run() -> Dict[str, Any]:
+                desk, new_token = db.checkin_desk(
+                    desk_id=desk_id,
+                    duration_minutes=body.get("duration_minutes", 60),
+                    db_path=db_path,
+                    session_token=token,
+                )
+                return {"ok": True, "desk": desk, "session_token": new_token}
+        elif action == "checkout":
+            def run() -> Dict[str, Any]:
+                return {
+                    "ok": True,
+                    "desk": db.checkout_desk(
+                        desk_id=desk_id,
+                        reason=body.get("reason", "user_checkout"),
+                        db_path=db_path,
+                        session_token=token,
+                    ),
+                }
+        elif action == "report":
+            def run() -> Dict[str, Any]:
+                return {
+                    "ok": True,
+                    "desk": db.report_vacant(
+                        desk_id=desk_id, db_path=db_path, session_token=token
+                    ),
+                }
+        elif action == "confirm":
+            def run() -> Dict[str, Any]:
+                return {
+                    "ok": True,
+                    "desk": db.confirm_presence(
+                        desk_id=desk_id, session_token=token, db_path=db_path
+                    ),
+                }
+        else:
+            self._send_error_json(HTTPStatus.NOT_FOUND, f"Not found: {path}")
+            return
+        self._run_action(run)
+
     def _read_json_body(self) -> Dict[str, Any]:
         raw_len = self.headers.get("Content-Length")
         if raw_len is None or raw_len.strip() == "" or raw_len.strip() == "0":
@@ -210,49 +285,20 @@ class StudySpotRequestHandler(BaseHTTPRequestHandler):
             self._send_error_json(HTTPStatus.BAD_REQUEST, str(exc))
             return
 
-        if path.startswith("/api/desks/") and path.endswith("/checkin"):
-            inner = path[len("/api/desks/") : -len("/checkin")].strip("/")
-            if not inner or "/" in inner:
-                self._send_error_json(HTTPStatus.NOT_FOUND, f"Not found: {path}")
-                return
-            desk_id = unquote(inner)
-            try:
-                desk, token = db.checkin_desk(
-                    desk_id=desk_id,
-                    duration_minutes=body.get("duration_minutes", 60),
-                    db_path=self.server.db_path,
-                )
-            except db.ValidationError as exc:
-                self._send_error_json(HTTPStatus.BAD_REQUEST, str(exc))
-                return
-            except db.NotFoundError as exc:
-                self._send_error_json(HTTPStatus.NOT_FOUND, str(exc))
-                return
-            self._send_json(
-                HTTPStatus.OK,
-                {"ok": True, "desk": desk, "session_token": token},
-            )
+        if path.startswith("/api/desks/"):
+            self._handle_desk_action(path, body)
             return
 
-        if path.startswith("/api/desks/") and path.endswith("/checkout"):
-            inner = path[len("/api/desks/") : -len("/checkout")].strip("/")
-            if not inner or "/" in inner:
-                self._send_error_json(HTTPStatus.NOT_FOUND, f"Not found: {path}")
-                return
-            desk_id = unquote(inner)
-            try:
-                desk = db.checkout_desk(
-                    desk_id=desk_id,
-                    reason=body.get("reason", "user_checkout"),
-                    db_path=self.server.db_path,
-                )
-            except db.ValidationError as exc:
-                self._send_error_json(HTTPStatus.BAD_REQUEST, str(exc))
-                return
-            except db.NotFoundError as exc:
-                self._send_error_json(HTTPStatus.NOT_FOUND, str(exc))
-                return
-            self._send_json(HTTPStatus.OK, {"ok": True, "desk": desk})
+        if path == "/api/session/status":
+            # Token travels in the POST body, never in the URL.
+            self._run_action(
+                lambda: {
+                    "ok": True,
+                    "session": db.session_status(
+                        body.get("session_token"), db_path=self.server.db_path
+                    ),
+                }
+            )
             return
 
         if path == "/api/audit/verify":

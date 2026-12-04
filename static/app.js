@@ -125,7 +125,20 @@
       readyMsg: 'Live pilot state synced.',
       checkedInMsg: 'Checked in to {id} for {dur} minutes (voluntary report).',
       checkedOutMsg: 'Checked out from {id}; desk marked available.',
-      vacantMsg: '{id} reported vacant and marked available.',
+      reportedMsg: '{id} reported vacant. If the person who checked in does not confirm by {time}, the desk becomes available.',
+      presenceConfirmedMsg: 'Thanks — {id} stays checked in to you.',
+      statusReported: '⚠ Reported vacant',
+      ownSessionBadge: 'Your session',
+      confirmPresenceBtn: "I'm here",
+      reportConfirmPrompt: 'Report {id} as physically empty?\n\nThe person who checked in gets {grace} minutes to confirm they are still here. The desk is released only if they do not.',
+      reportPendingNote: 'Reported vacant — waiting until {time} for the person who checked in to confirm.',
+      expiringSoonNote: 'Releases automatically in {min} min — no report needed.',
+      ownerGoToQrNote: 'Your desk was reported vacant. Scan the QR on the desk and tap "I\'m here" by {time}.',
+      ownerReportedBanner: 'Your desk {id} was reported vacant. Scan the QR code on the desk and tap "I\'m here" by {time}. Otherwise the desk is released and this device cannot check in for {cool} minutes.',
+      endedByReportBanner: 'Your session at {id} ended because a vacant report was not answered. This device can check in again after {time}.',
+      cooldownMsg: 'This device can check in again after {time} (an earlier vacant report was not answered).',
+      openDeskQrBtn: 'Open desk QR page',
+      notifTitle: 'StudySpot: your desk was reported vacant',
       auditSavedMsg: 'Saved on-site audit update for {id}.',
       errorMsg: 'Action failed: {err}'
     },
@@ -252,7 +265,20 @@
       readyMsg: 'Canlı pilot verileri güncellendi.',
       checkedInMsg: '{id} masası {dur} dakika için meşgul olarak bildirildi.',
       checkedOutMsg: '{id} masasından çıkış yapıldı; masa müsait olarak işaretlendi.',
-      vacantMsg: '{id} boş olarak bildirildi ve müsait işaretlendi.',
+      reportedMsg: '{id} boş olarak bildirildi. Check-in yapan kişi {time} saatine kadar onay vermezse masa müsait olur.',
+      presenceConfirmedMsg: 'Teşekkürler — {id} sende kalmaya devam ediyor.',
+      statusReported: '⚠ Boş bildirildi',
+      ownSessionBadge: 'Senin oturumun',
+      confirmPresenceBtn: 'Buradayım',
+      reportConfirmPrompt: '{id} masasını fiziksel olarak boş diye bildirmek istiyor musun?\n\nCheck-in yapan kişinin hâlâ orada olduğunu onaylaması için {grace} dakikası var. Masa ancak onay gelmezse boşaltılır.',
+      reportPendingNote: 'Boş bildirildi — check-in yapan kişinin onayı {time} saatine kadar bekleniyor.',
+      expiringSoonNote: '{min} dk içinde kendiliğinden boşalacak — bildirime gerek yok.',
+      ownerGoToQrNote: 'Masan boş bildirildi. {time} saatine kadar masadaki QR kodu okut ve "Buradayım"a bas.',
+      ownerReportedBanner: '{id} masan boş bildirildi. {time} saatine kadar masadaki QR kodu okutup "Buradayım"a bas. Aksi halde masa boşaltılır ve bu cihaz {cool} dakika check-in yapamaz.',
+      endedByReportBanner: '{id} oturumun, boş bildirimi yanıtlanmadığı için sonlandırıldı. Bu cihaz {time} saatinden sonra tekrar check-in yapabilir.',
+      cooldownMsg: 'Bu cihaz {time} saatinden sonra tekrar check-in yapabilir (önceki bir boş bildirimi yanıtlanmadı).',
+      openDeskQrBtn: 'Masanın QR sayfasını aç',
+      notifTitle: 'StudySpot: masan boş bildirildi',
       auditSavedMsg: '{id} için saha doğrulama kaydı güncellendi.',
       errorMsg: 'İşlem başarısız: {err}'
     }
@@ -277,8 +303,216 @@
     summary: null,
     logs: [],
     expiresClientMsById: {},
-    baseUrl: window.location.origin
+    baseUrl: window.location.origin,
+    reportPolicy: { grace_minutes: 30, device_cooldown_minutes: 60 },
+    session: null, // { token, desk_id } kept in localStorage on this device only
+    mySession: null // server view of this device's session: active|reported|ended|ended_by_report
   };
+
+  // ---- This device's session token (random, no personal data) ----
+  var SESSION_KEY = 'studyspot.session.v1';
+
+  function loadSession() {
+    try {
+      var raw = window.localStorage.getItem(SESSION_KEY);
+      var parsed = raw ? JSON.parse(raw) : null;
+      return parsed && typeof parsed.token === 'string' ? parsed : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function saveSession(session) {
+    state.session = session;
+    try {
+      window.localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    } catch (e) {
+      /* storage unavailable: session lives in memory for this page only */
+    }
+  }
+
+  function sessionToken() {
+    return state.session ? state.session.token : null;
+  }
+
+  function isMyDesk(desk) {
+    var ms = state.mySession;
+    return !!(
+      desk &&
+      ms &&
+      (ms.state === 'active' || ms.state === 'reported') &&
+      ms.desk_id === desk.id
+    );
+  }
+
+  function formatClock(iso) {
+    if (!iso) return '';
+    try {
+      return new Date(iso).toLocaleTimeString(state.lang === 'tr' ? 'tr-TR' : 'en-GB', {
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+    } catch (e) {
+      return iso;
+    }
+  }
+
+  function postJson(url, payload) {
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {})
+    }).then(function (res) {
+      return res.json().then(function (body) {
+        if (!res.ok) {
+          var err = new Error(body.error || 'HTTP ' + res.status);
+          err.status = res.status;
+          err.body = body;
+          throw err;
+        }
+        return body;
+      });
+    });
+  }
+
+  function notifyDevice(title, body) {
+    try {
+      if ('Notification' in window && Notification.permission === 'granted') {
+        new Notification(title, { body: body, tag: 'studyspot-report' });
+      }
+    } catch (e) {
+      /* notifications are optional */
+    }
+  }
+
+  function askNotificationPermission() {
+    try {
+      if ('Notification' in window && Notification.permission === 'default') {
+        Notification.requestPermission();
+      }
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
+  function refreshMySession() {
+    var token = sessionToken();
+    if (!token) {
+      state.mySession = null;
+      return Promise.resolve();
+    }
+    var prev = state.mySession ? state.mySession.state : null;
+    return postJson('/api/session/status', { session_token: token })
+      .then(function (body) {
+        state.mySession = body.session || null;
+        if (state.mySession && state.mySession.state === 'reported' && prev !== 'reported') {
+          notifyDevice(
+            t('notifTitle'),
+            t('ownerReportedBanner', {
+              id: state.mySession.desk_id,
+              time: formatClock(state.mySession.report_deadline),
+              cool: state.reportPolicy.device_cooldown_minutes
+            })
+          );
+        }
+      })
+      .catch(function () {
+        /* keep the last known session view */
+      });
+  }
+
+  function renderSessionNotice() {
+    var el = document.getElementById('session-notice');
+    if (!el) return;
+    var ms = state.mySession;
+    var html = '';
+    if (ms && ms.state === 'reported') {
+      html =
+        '<p>' +
+        escapeHtml(
+          t('ownerReportedBanner', {
+            id: ms.desk_id,
+            time: formatClock(ms.report_deadline),
+            cool: state.reportPolicy.device_cooldown_minutes
+          })
+        ) +
+        '</p>' +
+        '<a class="btn-primary btn-sm" href="/desk/' +
+        escapeHtml(ms.desk_id) +
+        '" data-qr-link="' +
+        escapeHtml(ms.desk_id) +
+        '">' +
+        escapeHtml(t('openDeskQrBtn')) +
+        '</a>';
+    } else if (ms && ms.state === 'ended_by_report') {
+      html =
+        '<p>' +
+        escapeHtml(
+          t('endedByReportBanner', { id: ms.desk_id, time: formatClock(ms.cooldown_until) })
+        ) +
+        '</p>';
+    }
+    el.innerHTML = html;
+    el.hidden = !html;
+  }
+
+  function reportNoteHtml(text) {
+    return '<p class="report-note" role="note">' + escapeHtml(text) + '</p>';
+  }
+
+  // Buttons for an occupied desk, depending on who is looking.
+  // ctx: 'panel' (desk detail), 'list' (accessible text list), 'qr' (desk QR page).
+  // "I'm here" is offered only on the desk's QR page, as the closest sensor-free
+  // signal that the occupant is physically back at the desk.
+  function occupiedActionsHtml(desk, ctx) {
+    var sm = ctx === 'list' ? ' btn-sm' : '';
+    var id = escapeHtml(desk.id);
+    var checkoutBtn =
+      '<button type="button" class="btn-success' + sm + '" data-action-checkout="' + id + '">' +
+      escapeHtml(t('checkOutBtn')) +
+      '</button>';
+
+    if (isMyDesk(desk)) {
+      if (desk.report_pending) {
+        if (ctx === 'qr') {
+          return (
+            '<button type="button" class="btn-primary' + sm + '" data-action-confirm="' + id + '">' +
+            escapeHtml(t('confirmPresenceBtn')) +
+            '</button>' +
+            checkoutBtn
+          );
+        }
+        return (
+          reportNoteHtml(t('ownerGoToQrNote', { time: formatClock(desk.report_deadline) })) +
+          '<button type="button" class="btn-secondary' + sm + '" data-open-qr="' + id + '">' +
+          escapeHtml(t('openDeskQrBtn')) +
+          '</button>' +
+          checkoutBtn
+        );
+      }
+      return (
+        checkoutBtn +
+        (ctx === 'list'
+          ? ''
+          : '<button type="button" class="btn-secondary" data-action-checkin="' + id + '">' +
+            escapeHtml(t('extendBtn')) +
+            '</button>')
+      );
+    }
+
+    if (desk.report_pending) {
+      return reportNoteHtml(t('reportPendingNote', { time: formatClock(desk.report_deadline) }));
+    }
+    var rem = getRemainingSeconds(desk);
+    if (rem <= state.reportPolicy.grace_minutes * 60) {
+      return reportNoteHtml(t('expiringSoonNote', { min: Math.max(1, Math.ceil(rem / 60)) }));
+    }
+    return (
+      '<button type="button" class="btn-danger' + sm + '" data-action-report="' + id + '">' +
+      escapeHtml(t('vacantBtn')) +
+      '</button>'
+    );
+  }
 
   var tabsOrder = ['map', 'list', 'qr', 'print', 'audit'];
 
@@ -390,7 +624,13 @@
 
   function deskStatusBadgeHtml(desk) {
     if (desk.status === 'occupied') {
-      return '<span class="badge badge-busy">' + escapeHtml(t('statusOccupied')) + '</span>';
+      var mine = isMyDesk(desk)
+        ? ' <span class="badge badge-verified">' + escapeHtml(t('ownSessionBadge')) + '</span>'
+        : '';
+      if (desk.report_pending) {
+        return '<span class="badge badge-pending">' + escapeHtml(t('statusReported')) + '</span>' + mine;
+      }
+      return '<span class="badge badge-busy">' + escapeHtml(t('statusOccupied')) + '</span>' + mine;
     }
     return '<span class="badge badge-free">' + escapeHtml(t('statusAvailable')) + '</span>';
   }
@@ -728,22 +968,7 @@
         escapeHtml(t('checkInBtn')) +
         '</button>';
     } else {
-      actionsHtml =
-        '<button type="button" class="btn-success" data-action-checkout="' +
-        escapeHtml(desk.id) +
-        '" data-reason="user_checkout">' +
-        escapeHtml(t('checkOutBtn')) +
-        '</button>' +
-        '<button type="button" class="btn-danger" data-action-checkout="' +
-        escapeHtml(desk.id) +
-        '" data-reason="vacant_report">' +
-        escapeHtml(t('vacantBtn')) +
-        '</button>' +
-        '<button type="button" class="btn-secondary" data-action-checkin="' +
-        escapeHtml(desk.id) +
-        '">' +
-        escapeHtml(t('extendBtn')) +
-        '</button>';
+      actionsHtml = occupiedActionsHtml(desk, 'panel');
     }
 
     panel.innerHTML =
@@ -863,16 +1088,7 @@
                   '">' +
                   escapeHtml(t('checkInBtn')) +
                   '</button>'
-                : '<button type="button" class="btn-success btn-sm" data-action-checkout="' +
-                  escapeHtml(d.id) +
-                  '" data-reason="user_checkout">' +
-                  escapeHtml(t('checkOutBtn')) +
-                  '</button>' +
-                  '<button type="button" class="btn-danger btn-sm" data-action-checkout="' +
-                  escapeHtml(d.id) +
-                  '" data-reason="vacant_report">' +
-                  escapeHtml(t('vacantBtn')) +
-                  '</button>';
+                : occupiedActionsHtml(d, 'list');
 
             return (
               '<tr>' +
@@ -1031,16 +1247,7 @@
           '">' +
           escapeHtml(t('checkInBtn')) +
           '</button>'
-        : '<button type="button" class="btn-success" data-action-checkout="' +
-          escapeHtml(desk.id) +
-          '" data-reason="user_checkout">' +
-          escapeHtml(t('checkOutBtn')) +
-          '</button>' +
-          '<button type="button" class="btn-danger" data-action-checkout="' +
-          escapeHtml(desk.id) +
-          '" data-reason="vacant_report">' +
-          escapeHtml(t('vacantBtn')) +
-          '</button>';
+        : occupiedActionsHtml(desk, 'qr');
 
     cardEl.innerHTML =
       '<div class="qr-focus-grid">' +
@@ -1148,10 +1355,10 @@
           escapeHtml(url) +
           '</code>' +
           '<div class="qr-label-bilingual">' +
-          '<p><strong>EN:</strong> Scan to report occupancy or check out when leaving. ' +
+          '<p><strong>EN:</strong> Scan to check in, check out when leaving, or report the desk if it is shown occupied but empty. ' +
           (d.verification_status === 'pending_audit' ? '[Pending On-Site Audit]' : '[Verified On-Site]') +
           '</p>' +
-          '<p><strong>TR:</strong> Masayı meşgul bildirmek veya ayrılırken çıkış yapmak için okutun.</p>' +
+          '<p><strong>TR:</strong> Check-in yapmak, kalkarken check-out yapmak veya dolu görünen boş masayı bildirmek için okutun.</p>' +
           '</div>' +
           '<div class="qr-label-notice">' +
           'Voluntary check-in — not a reservation / Ön rezervasyon değildir, oturmak için zorunlu değildir.' +
@@ -1276,6 +1483,7 @@
 
   function renderAll() {
     applyI18nStatic();
+    renderSessionNotice();
     renderSummary();
     renderSceneButtons();
     renderFilterButtons();
@@ -1358,6 +1566,7 @@
         state.facilities = data.facilities || [];
         state.pilot = data.pilot || null;
         state.summary = data.summary || null;
+        if (data.report_policy) state.reportPolicy = data.report_policy;
         state.expiresClientMsById = {};
         state.desks.forEach(function (d) {
           if (d.status === 'occupied') {
@@ -1369,10 +1578,12 @@
           state.selectedItem = { itemType: 'desk', id: state.desks[0].id };
         }
         populateAuditSelect();
-        renderAll();
-        if (!silent) {
-          setBanner(t('readyMsg'), 'info');
-        }
+        return refreshMySession().then(function () {
+          renderAll();
+          if (!silent) {
+            setBanner(t('readyMsg'), 'info');
+          }
+        });
       })
       .catch(function (err) {
         setBanner(t('errorMsg', { err: err.message }), 'error');
@@ -1394,53 +1605,71 @@
       });
   }
 
-  function checkInDesk(deskId, durationMinutes) {
-    return fetch('/api/desks/' + encodeURIComponent(deskId) + '/checkin', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ duration_minutes: durationMinutes })
-    })
-      .then(function (res) {
-        return res.json().then(function (body) {
-          if (!res.ok) throw new Error(body.error || 'HTTP ' + res.status);
-          return body;
-        });
-      })
-      .then(function () {
-        return fetchState(true);
-      })
-      .then(function () {
-        setBanner(t('checkedInMsg', { id: deskId, dur: durationMinutes }), 'success');
-        if (state.activeTab === 'audit') fetchLogs();
-      })
-      .catch(function (err) {
-        setBanner(t('errorMsg', { err: err.message }), 'error');
-      });
+  function afterDeskAction(message) {
+    return fetchState(true).then(function () {
+      setBanner(message, 'success');
+      if (state.activeTab === 'audit') fetchLogs();
+    });
   }
 
-  function checkOutDesk(deskId, reason) {
-    return fetch('/api/desks/' + encodeURIComponent(deskId) + '/checkout', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reason: reason || 'user_checkout' })
+  function showActionError(err) {
+    if (err && err.status === 429 && err.body && err.body.cooldown_until) {
+      setBanner(t('cooldownMsg', { time: formatClock(err.body.cooldown_until) }), 'error');
+      return fetchState(true);
+    }
+    setBanner(t('errorMsg', { err: err.message }), 'error');
+    // A 403/409 usually means our view is stale; resync.
+    if (err && (err.status === 403 || err.status === 409)) return fetchState(true);
+  }
+
+  function checkInDesk(deskId, durationMinutes) {
+    askNotificationPermission();
+    return postJson('/api/desks/' + encodeURIComponent(deskId) + '/checkin', {
+      duration_minutes: durationMinutes,
+      session_token: sessionToken()
     })
-      .then(function (res) {
-        return res.json().then(function (body) {
-          if (!res.ok) throw new Error(body.error || 'HTTP ' + res.status);
-          return body;
-        });
+      .then(function (body) {
+        saveSession({ token: body.session_token, desk_id: deskId });
+        return afterDeskAction(t('checkedInMsg', { id: deskId, dur: durationMinutes }));
       })
+      .catch(showActionError);
+  }
+
+  function checkOutDesk(deskId) {
+    return postJson('/api/desks/' + encodeURIComponent(deskId) + '/checkout', {
+      reason: 'user_checkout',
+      session_token: sessionToken()
+    })
       .then(function () {
-        return fetchState(true);
+        return afterDeskAction(t('checkedOutMsg', { id: deskId }));
       })
+      .catch(showActionError);
+  }
+
+  function reportDesk(deskId) {
+    var ok = window.confirm(
+      t('reportConfirmPrompt', { id: deskId, grace: state.reportPolicy.grace_minutes })
+    );
+    if (!ok) return Promise.resolve();
+    return postJson('/api/desks/' + encodeURIComponent(deskId) + '/report', {
+      session_token: sessionToken()
+    })
+      .then(function (body) {
+        return afterDeskAction(
+          t('reportedMsg', { id: deskId, time: formatClock(body.desk.report_deadline) })
+        );
+      })
+      .catch(showActionError);
+  }
+
+  function confirmPresence(deskId) {
+    return postJson('/api/desks/' + encodeURIComponent(deskId) + '/confirm', {
+      session_token: sessionToken()
+    })
       .then(function () {
-        var msgKey = reason === 'vacant_report' ? 'vacantMsg' : 'checkedOutMsg';
-        setBanner(t(msgKey, { id: deskId }), 'success');
-        if (state.activeTab === 'audit') fetchLogs();
+        return afterDeskAction(t('presenceConfirmedMsg', { id: deskId }));
       })
-      .catch(function (err) {
-        setBanner(t('errorMsg', { err: err.message }), 'error');
-      });
+      .catch(showActionError);
   }
 
   function submitAuditForm(e) {
@@ -1645,10 +1874,19 @@
 
       var checkoutBtn = e.target.closest('[data-action-checkout]');
       if (checkoutBtn) {
-        checkOutDesk(
-          checkoutBtn.getAttribute('data-action-checkout'),
-          checkoutBtn.getAttribute('data-reason') || 'user_checkout'
-        );
+        checkOutDesk(checkoutBtn.getAttribute('data-action-checkout'));
+        return;
+      }
+
+      var reportBtn = e.target.closest('[data-action-report]');
+      if (reportBtn) {
+        reportDesk(reportBtn.getAttribute('data-action-report'));
+        return;
+      }
+
+      var confirmBtn = e.target.closest('[data-action-confirm]');
+      if (confirmBtn) {
+        confirmPresence(confirmBtn.getAttribute('data-action-confirm'));
         return;
       }
 
@@ -1689,6 +1927,17 @@
       }
     });
 
+    var sessionNotice = document.getElementById('session-notice');
+    if (sessionNotice) {
+      sessionNotice.addEventListener('click', function (e) {
+        var link = e.target.closest('[data-qr-link]');
+        if (link) {
+          e.preventDefault();
+          openQrDesk(link.getAttribute('data-qr-link'), true);
+        }
+      });
+    }
+
     window.addEventListener('popstate', function () {
       var deepDesk = parseDeepLinkFromLocation();
       if (deepDesk) {
@@ -1715,6 +1964,7 @@
   }
 
   function init() {
+    state.session = loadSession();
     wireEvents();
     init3D();
 
