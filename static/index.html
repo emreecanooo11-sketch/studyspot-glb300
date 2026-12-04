@@ -144,6 +144,7 @@
                 <button type="button" class="icon-btn" id="btn-zoom-in" title="Zoom in" aria-label="Zoom in 3D view">+</button>
                 <button type="button" class="icon-btn" id="btn-zoom-out" title="Zoom out" aria-label="Zoom out 3D view">−</button>
                 <button type="button" class="btn-secondary btn-sm" id="btn-reset-view" data-i18n="resetView">Reset View</button>
+                <button type="button" class="btn-primary btn-sm" id="btn-fullscreen-3d" aria-pressed="false"><span aria-hidden="true">⛶</span> <span id="fullscreen-label">Full screen</span></button>
               </div>
             </div>
 
@@ -328,6 +329,17 @@
             <button type="submit" class="btn-primary" id="btn-submit-audit" data-i18n="btnSubmitAudit">Save Audit Verification</button>
           </form>
         </div>
+
+        <section class="team-tools" id="team-tools" aria-labelledby="team-tools-heading" hidden>
+          <h2 class="section-heading" id="team-tools-heading" data-i18n="teamHeading">Team tools</h2>
+          <p class="muted-text" data-i18n="teamIntro">For the project team only. Clears test sessions on the live pilot.</p>
+          <form id="team-reset-form" class="team-reset-form" autocomplete="off">
+            <label for="team-key" data-i18n="teamKeyLabel">Team key</label>
+            <input type="password" id="team-key" name="team-key" autocomplete="off" spellcheck="false" required>
+            <button type="submit" class="btn-danger" id="btn-team-reset" data-i18n="teamResetBtn">Free all occupied desks</button>
+          </form>
+          <p class="team-result" id="team-result" role="status" aria-live="polite"></p>
+        </section>
 
         <div class="audit-logs-card">
           <div class="logs-header">

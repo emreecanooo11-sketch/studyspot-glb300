@@ -35,7 +35,7 @@
       legendOutlet: 'Power Outlet',
       legendWheelchair: 'Wheelchair Accessible',
       legendPending: 'Pending On-Site Audit',
-      canvasHint: 'Keyboard: focus canvas and use Arrow keys to orbit, + / − to zoom, 0 to reset view.',
+      canvasHint: 'Mouse wheel / pinch: zoom to where you point · Drag: orbit · Right-drag, Shift+drag or two fingers: pan · Keyboard: arrows orbit, Shift+arrows pan, + / − zoom, 0 reset, F full screen.',
       quickDesksHeading: 'Pilot Desks (Quick Select)',
       selectPrompt: 'Select a desk or accessibility facility on the 3D map or quick selector to inspect details and check in/out.',
       directionsHeading: 'Directions',
@@ -142,7 +142,18 @@
       openDeskQrBtn: 'Open desk QR page',
       notifTitle: 'StudySpot: your desk was reported vacant',
       auditSavedMsg: 'Saved on-site audit update for {id}.',
-      errorMsg: 'Action failed: {err}'
+      errorMsg: 'Action failed: {err}',
+      teamHeading: 'Team tools',
+      teamIntro: 'For the project team only. Clears test sessions on the live pilot.',
+      teamKeyLabel: 'Team key',
+      teamResetBtn: 'Free all occupied desks',
+      teamResetConfirm: 'Free ALL occupied desks and clear device cooldowns? This ends every current session.',
+      teamResetDone: 'Done: {n} desk(s) freed ({list}), {c} cooldown(s) cleared.',
+      teamResetNone: 'Done: no desk was occupied; {c} cooldown(s) cleared.',
+      teamKeyWrong: 'Wrong team key.',
+      teamNotConfigured: 'Team reset is not set up on the server yet.',
+      fullscreenBtn: 'Full screen',
+      fullscreenExit: 'Exit full screen'
     },
     tr: {
       pageTitle: 'StudySpot — AGÜ Kapsayıcı Çalışma Alanı Müsaitlik Pilotu',
@@ -177,7 +188,7 @@
       legendOutlet: 'Elektrik Prizi',
       legendWheelchair: 'Tekerlekli Sandalye Erişimi',
       legendPending: 'Saha Doğrulaması Bekliyor',
-      canvasHint: 'Klavye: tuvale odaklanıp Ok tuşlarıyla döndürün, + / − ile yakınlaştırın, 0 ile sıfırlayın.',
+      canvasHint: 'Tekerlek / iki parmak: gösterdiğin yere yakınlaş · Sürükle: döndür · Sağ tık, Shift+sürükle veya iki parmak: kaydır · Klavye: oklar döndürür, Shift+oklar kaydırır, + / − yakınlaştırır, 0 sıfırlar, F tam ekran.',
       quickDesksHeading: 'Pilot Masalar (Hızlı Seçim)',
       selectPrompt: 'Detayları görmek ve giriş/çıkış bildirmek için 3B haritadan veya hızlı seçimden bir masa ya da erişim noktası seçin.',
       directionsHeading: 'Yol Tarifi',
@@ -284,7 +295,18 @@
       openDeskQrBtn: 'Masanın QR sayfasını aç',
       notifTitle: 'StudySpot: masan boş bildirildi',
       auditSavedMsg: '{id} için saha doğrulama kaydı güncellendi.',
-      errorMsg: 'İşlem başarısız: {err}'
+      errorMsg: 'İşlem başarısız: {err}',
+      teamHeading: 'Ekip araçları',
+      teamIntro: 'Sadece proje ekibi için. Canlı pilottaki test oturumlarını temizler.',
+      teamKeyLabel: 'Ekip anahtarı',
+      teamResetBtn: 'Dolu masaların hepsini boşalt',
+      teamResetConfirm: 'TÜM dolu masalar boşaltılsın ve cihaz bekleme süreleri silinsin mi? Bu, mevcut bütün oturumları bitirir.',
+      teamResetDone: 'Tamam: {n} masa boşaltıldı ({list}), {c} bekleme süresi silindi.',
+      teamResetNone: 'Tamam: dolu masa yoktu; {c} bekleme süresi silindi.',
+      teamKeyWrong: 'Ekip anahtarı yanlış.',
+      teamNotConfigured: 'Ekip sıfırlaması sunucuda henüz ayarlanmamış.',
+      fullscreenBtn: 'Tam ekran',
+      fullscreenExit: 'Tam ekrandan çık'
     }
   };
 
@@ -1487,6 +1509,7 @@
 
   function renderAll() {
     applyI18nStatic();
+    syncFullscreenButton();
     renderSessionNotice();
     renderSummary();
     renderSceneButtons();
@@ -1639,6 +1662,92 @@
     setBanner(t('errorMsg', { err: err.message }), 'error');
     // A 403/409 usually means our view is stale; resync.
     if (err && (err.status === 403 || err.status === 409)) return fetchState(true);
+  }
+
+  // ---- Team tools (hidden unless the page is opened with ?ekip) ----
+  function initTeamTools() {
+    var panel = document.getElementById('team-tools');
+    var form = document.getElementById('team-reset-form');
+    if (!panel || !form) return;
+    var params = new URLSearchParams(window.location.search);
+    if (!params.has('ekip') && !params.has('team')) return;
+    panel.hidden = false;
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var keyInput = document.getElementById('team-key');
+      var result = document.getElementById('team-result');
+      var key = keyInput.value.trim();
+      if (!key) return;
+      if (!window.confirm(t('teamResetConfirm'))) return;
+      result.textContent = '…';
+      postJson('/api/admin/reset-desks', { admin_key: key })
+        .then(function (body) {
+          var n = (body.released_desks || []).length;
+          result.textContent = n
+            ? t('teamResetDone', { n: n, list: body.released_desks.join(', '), c: body.cooldowns_cleared })
+            : t('teamResetNone', { c: body.cooldowns_cleared });
+          keyInput.value = '';
+          fetchState(true);
+          fetchLogs();
+        })
+        .catch(function (err) {
+          if (err.status === 403) result.textContent = t('teamKeyWrong');
+          else if (err.status === 503) result.textContent = t('teamNotConfigured');
+          else result.textContent = t('errorMsg', { err: err.message });
+        });
+    });
+  }
+
+  // ---- 3D map full screen (native Fullscreen API, CSS fallback for iPhone Safari) ----
+  function isMapFullscreen() {
+    var card = document.querySelector('.canvas-card');
+    var fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    return !!card && (fsEl === card || card.classList.contains('is-pseudo-fullscreen'));
+  }
+
+  function syncFullscreenButton() {
+    var btn = document.getElementById('btn-fullscreen-3d');
+    var label = document.getElementById('fullscreen-label');
+    var on = isMapFullscreen();
+    var card = document.querySelector('.canvas-card');
+    if (card) card.classList.toggle('is-map-fullscreen', on);
+    document.body.classList.toggle('map-fullscreen', on);
+    if (btn) btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    if (label) label.textContent = t(on ? 'fullscreenExit' : 'fullscreenBtn');
+  }
+
+  function toggleMapFullscreen() {
+    var card = document.querySelector('.canvas-card');
+    if (!card) return;
+    var fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fsEl) {
+      (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+      return;
+    }
+    if (card.classList.contains('is-pseudo-fullscreen')) {
+      card.classList.remove('is-pseudo-fullscreen');
+      syncFullscreenButton();
+      return;
+    }
+    var req = card.requestFullscreen || card.webkitRequestFullscreen;
+    if (req) {
+      try {
+        var p = req.call(card);
+        if (p && typeof p.catch === 'function') {
+          p.catch(function () {
+            card.classList.add('is-pseudo-fullscreen');
+            syncFullscreenButton();
+          });
+        }
+      } catch (e) {
+        card.classList.add('is-pseudo-fullscreen');
+      }
+    } else {
+      card.classList.add('is-pseudo-fullscreen');
+    }
+    syncFullscreenButton();
+    var canvas = document.getElementById('campus3d-canvas');
+    if (canvas) canvas.focus();
   }
 
   function checkInDesk(deskId, durationMinutes) {
@@ -1837,6 +1946,24 @@
     document.getElementById('btn-zoom-out').addEventListener('click', function () {
       if (window.StudySpot3D) window.StudySpot3D.zoom(-1);
     });
+    var fsBtn = document.getElementById('btn-fullscreen-3d');
+    if (fsBtn) fsBtn.addEventListener('click', toggleMapFullscreen);
+    document.addEventListener('fullscreenchange', syncFullscreenButton);
+    document.addEventListener('webkitfullscreenchange', syncFullscreenButton);
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') {
+        var card = document.querySelector('.canvas-card');
+        if (card && card.classList.contains('is-pseudo-fullscreen')) {
+          card.classList.remove('is-pseudo-fullscreen');
+          syncFullscreenButton();
+        }
+      } else if ((e.key === 'f' || e.key === 'F') && document.activeElement &&
+                 document.activeElement.id === 'campus3d-canvas') {
+        e.preventDefault();
+        toggleMapFullscreen();
+      }
+    });
+
     document.getElementById('btn-reset-view').addEventListener('click', function () {
       if (window.StudySpot3D) window.StudySpot3D.resetView();
     });
@@ -2000,6 +2127,7 @@
 
   function init() {
     state.session = loadSession();
+    initTeamTools();
     wireEvents();
     init3D();
 

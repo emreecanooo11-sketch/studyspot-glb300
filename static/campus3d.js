@@ -9,6 +9,8 @@
  *   setHighContrast(bool)
  *   resetView()
  *   zoom(delta)
+ *   zoomAt(delta, canvasX, canvasY)  // keeps the point under the cursor fixed
+ *   pan(rightSteps, forwardSteps)
  *   rotate(dYaw, dPitch)
  */
 (function (global) {
@@ -296,7 +298,10 @@
       lastX: 0,
       lastY: 0,
       dist: 0,
-      pinchDist: 0
+      pinchDist: 0,
+      pan: false,
+      midX: 0,
+      midY: 0
     },
     hitRegions: [],
     resizeObserver: null,
@@ -396,6 +401,76 @@
       depth: cz,
       scale: scale
     };
+  }
+
+  var ZOOM_MIN = 0.45;
+  var ZOOM_MAX = 7.0;
+  var PAN_LIMIT = 70;
+
+  // Where a screen pixel hits the horizontal plane y = planeY (null if it misses).
+  function screenToGround(sx, sy, planeY) {
+    var b = buildCameraBasis();
+    var a = (sx - state.width * 0.5) / b.focal;
+    var c = (state.height * 0.5 - sy) / b.focal;
+    var dir = {
+      x: b.forward.x + b.right.x * a + b.up.x * c,
+      y: b.forward.y + b.right.y * a + b.up.y * c,
+      z: b.forward.z + b.right.z * a + b.up.z * c
+    };
+    if (dir.y > -1e-4) return null;
+    var t = (planeY - b.pos.y) / dir.y;
+    if (!(t > 0) || t > 2000) return null;
+    return { x: b.pos.x + dir.x * t, z: b.pos.z + dir.z * t };
+  }
+
+  function clampTarget() {
+    var def = SCENE_DEFAULTS[state.scene] || SCENE_DEFAULTS.library;
+    state.camera.targetX = clamp(state.camera.targetX, def.targetX - PAN_LIMIT, def.targetX + PAN_LIMIT);
+    state.camera.targetZ = clamp(state.camera.targetZ, def.targetZ - PAN_LIMIT, def.targetZ + PAN_LIMIT);
+  }
+
+  // Zoom by `delta` steps keeping the ground point under (sx, sy) fixed on screen.
+  function zoomAt(delta, sx, sy) {
+    var d = Number(delta);
+    if (!isFinite(d) || d === 0) return;
+    state.tween = null;
+    var planeY = state.camera.targetY;
+    var before = (typeof sx === 'number') ? screenToGround(sx, sy, planeY) : null;
+    state.camera.zoom = clamp(state.camera.zoom * Math.pow(1.18, d), ZOOM_MIN, ZOOM_MAX);
+    if (before) {
+      var after = screenToGround(sx, sy, planeY);
+      if (after) {
+        state.camera.targetX += before.x - after.x;
+        state.camera.targetZ += before.z - after.z;
+        clampTarget();
+      }
+    }
+    scheduleRender();
+  }
+
+  // Drag the ground so the point under (x0, y0) follows the pointer to (x1, y1).
+  function panBetween(x0, y0, x1, y1) {
+    state.tween = null;
+    var planeY = state.camera.targetY;
+    var a = screenToGround(x0, y0, planeY);
+    var b = screenToGround(x1, y1, planeY);
+    if (!a || !b) return;
+    state.camera.targetX += a.x - b.x;
+    state.camera.targetZ += a.z - b.z;
+    clampTarget();
+    scheduleRender();
+  }
+
+  function panByKeys(rightSteps, forwardSteps) {
+    var b = buildCameraBasis();
+    var step = (state.camera.baseDist / state.camera.zoom) * 0.08;
+    var fx = b.forward.x, fz = b.forward.z;
+    var fl = Math.sqrt(fx * fx + fz * fz) || 1;
+    state.tween = null;
+    state.camera.targetX += (b.right.x * rightSteps + (fx / fl) * forwardSteps) * step;
+    state.camera.targetZ += (b.right.z * rightSteps + (fz / fl) * forwardSteps) * step;
+    clampTarget();
+    scheduleRender();
   }
 
   function polygonArea2D(pts) {
@@ -2088,8 +2163,8 @@
     // Bottom-left compact Legend (hide detailed items on very small screens)
     if (w >= 420) {
       var legendText = state.scene === 'library'
-        ? '✓ Free  ● Busy  ⚡ Outlet  ♿ Step-Free  ⏳ Pending Audit  |  Drag: Orbit · Scroll: Zoom · Arrows/+/−/0'
-        : '★ Pilot (Click to Enter)  ■ Candidate  ━━ Step-Free Walkway  |  Drag: Orbit · Scroll: Zoom · 0: Reset';
+        ? '✓ Free  ● Busy  ⚡ Outlet  ♿ Step-Free  ⏳ Pending Audit  |  Drag: Orbit · Right-drag: Pan · Scroll: Zoom to cursor'
+        : '★ Pilot (Click to Enter)  ■ Candidate  ━━ Step-Free Walkway  |  Drag: Orbit · Right-drag: Pan · Scroll: Zoom · 0: Reset';
       ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
       var lw = Math.min(ctx.measureText(legendText).width + 20, w - 20);
       drawRoundedRect(ctx, 10, h - 32, lw, 22, 6);
@@ -2375,9 +2450,11 @@
     canvas.style.cursor = 'grab';
 
     function onMouseDown(e) {
-      if (e.button !== 0) return;
+      if (e.button !== 0 && e.button !== 1 && e.button !== 2) return;
+      if (e.button === 1) e.preventDefault();
       var pt = getCanvasCoords(e.clientX, e.clientY);
       state.tween = null;
+      state.drag.pan = e.button !== 0 || e.shiftKey;
       state.drag.active = true;
       state.drag.startX = pt.x;
       state.drag.startY = pt.y;
@@ -2399,7 +2476,11 @@
         state.drag.lastX = pt.x;
         state.drag.lastY = pt.y;
         state.drag.dist += Math.abs(dx) + Math.abs(dy);
-        StudySpot3D.rotate(-dx * 0.0085, dy * 0.0075);
+        if (state.drag.pan) {
+          panBetween(pt.x - dx, pt.y - dy, pt.x, pt.y);
+        } else {
+          StudySpot3D.rotate(-dx * 0.0085, dy * 0.0075);
+        }
         return;
       }
 
@@ -2416,10 +2497,12 @@
       if (!state.drag.active) return;
       var pt = getCanvasCoords(e.clientX, e.clientY);
       var moved = state.drag.dist;
+      var wasPan = state.drag.pan;
       state.drag.active = false;
+      state.drag.pan = false;
       var hit = hitTest(pt.x, pt.y);
       canvas.style.cursor = hit ? 'pointer' : 'grab';
-      if (moved < 7 && hit) {
+      if (moved < 7 && hit && !wasPan) {
         handleActivateHit(hit);
       } else {
         scheduleRender();
@@ -2437,8 +2520,10 @@
 
     function onWheel(e) {
       e.preventDefault();
-      var step = e.deltaY < 0 ? 0.35 : -0.35;
-      StudySpot3D.zoom(step);
+      var pt = getCanvasCoords(e.clientX, e.clientY);
+      var unit = e.deltaMode === 1 ? 16 : (e.deltaMode === 2 ? 400 : 1);
+      var step = clamp(-e.deltaY * unit * 0.004, -0.7, 0.7);
+      zoomAt(step, pt.x, pt.y);
     }
 
     function onTouchStart(e) {
@@ -2457,6 +2542,13 @@
         var dx = e.touches[0].clientX - e.touches[1].clientX;
         var dy = e.touches[0].clientY - e.touches[1].clientY;
         state.drag.pinchDist = Math.sqrt(dx * dx + dy * dy);
+        var mid = getCanvasCoords(
+          (e.touches[0].clientX + e.touches[1].clientX) / 2,
+          (e.touches[0].clientY + e.touches[1].clientY) / 2
+        );
+        state.drag.midX = mid.x;
+        state.drag.midY = mid.y;
+        state.drag.dist += 20; // a two-finger gesture is never a tap
       }
     }
 
@@ -2475,15 +2567,29 @@
         var pdx = e.touches[0].clientX - e.touches[1].clientX;
         var pdy = e.touches[0].clientY - e.touches[1].clientY;
         var dist = Math.sqrt(pdx * pdx + pdy * pdy);
+        var mid = getCanvasCoords(
+          (e.touches[0].clientX + e.touches[1].clientX) / 2,
+          (e.touches[0].clientY + e.touches[1].clientY) / 2
+        );
         if (state.drag.pinchDist > 0) {
-          var delta = (dist - state.drag.pinchDist) * 0.015;
-          StudySpot3D.zoom(delta);
+          panBetween(state.drag.midX, state.drag.midY, mid.x, mid.y);
+          var ratio = dist / state.drag.pinchDist;
+          if (ratio > 0) zoomAt(Math.log(ratio) / Math.log(1.18), mid.x, mid.y);
         }
         state.drag.pinchDist = dist;
+        state.drag.midX = mid.x;
+        state.drag.midY = mid.y;
       }
     }
 
     function onTouchEnd(e) {
+      if (e.touches.length === 1) {
+        var rest = getCanvasCoords(e.touches[0].clientX, e.touches[0].clientY);
+        state.drag.lastX = rest.x;
+        state.drag.lastY = rest.y;
+        state.drag.pinchDist = 0;
+        return;
+      }
       if (e.touches.length === 0 && state.drag.active) {
         var moved = state.drag.dist;
         var tapX = state.drag.lastX;
@@ -2498,6 +2604,14 @@
     }
 
     function onKeyDown(e) {
+      if (e.shiftKey && e.key.indexOf('Arrow') === 0) {
+        e.preventDefault();
+        if (e.key === 'ArrowLeft') panByKeys(-1, 0);
+        else if (e.key === 'ArrowRight') panByKeys(1, 0);
+        else if (e.key === 'ArrowUp') panByKeys(0, 1);
+        else if (e.key === 'ArrowDown') panByKeys(0, -1);
+        return;
+      }
       switch (e.key) {
         case 'ArrowLeft':
           e.preventDefault();
@@ -2534,6 +2648,8 @@
       }
     }
 
+    function onContextMenu(e) { e.preventDefault(); }
+    canvas.addEventListener('contextmenu', onContextMenu);
     canvas.addEventListener('mousedown', onMouseDown);
     global.addEventListener('mousemove', onMouseMove);
     global.addEventListener('mouseup', onMouseUp);
@@ -2545,6 +2661,7 @@
     canvas.addEventListener('keydown', onKeyDown);
 
     state.cleanupFns.push(function () {
+      canvas.removeEventListener('contextmenu', onContextMenu);
       canvas.removeEventListener('mousedown', onMouseDown);
       global.removeEventListener('mousemove', onMouseMove);
       global.removeEventListener('mouseup', onMouseUp);
@@ -2659,7 +2776,7 @@
       startCameraTween({
         yaw: state.camera.yaw,
         pitch: clamp(state.camera.pitch, 0.42, 1.05),
-        zoom: clamp(Math.max(state.camera.zoom, 1.28), 0.55, 2.5),
+        zoom: clamp(Math.max(state.camera.zoom, 1.28), ZOOM_MIN, ZOOM_MAX),
         baseDist: def.baseDist,
         targetX: pos.x,
         targetY: targetScene === 'campus' ? 0.8 : 0.45,
@@ -2690,8 +2807,16 @@
       if (!isFinite(d) || d === 0) return;
       state.tween = null;
       var factor = Math.pow(1.18, d);
-      state.camera.zoom = clamp(state.camera.zoom * factor, 0.52, 2.6);
+      state.camera.zoom = clamp(state.camera.zoom * factor, ZOOM_MIN, ZOOM_MAX);
       scheduleRender();
+    },
+
+    zoomAt: function (delta, x, y) {
+      zoomAt(delta, x, y);
+    },
+
+    pan: function (rightSteps, forwardSteps) {
+      panByKeys(Number(rightSteps) || 0, Number(forwardSteps) || 0);
     },
 
     rotate: function (dYaw, dPitch) {

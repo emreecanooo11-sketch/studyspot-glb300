@@ -1042,6 +1042,75 @@ body {
   }
 }
 
+/* Team tools (visible only with ?ekip) */
+.team-tools {
+  grid-column: 1 / -1;
+  background: var(--surface);
+  border: 2px dashed var(--warn-border);
+  border-radius: var(--radius);
+  padding: 1rem;
+}
+
+.team-tools[hidden] {
+  display: none;
+}
+
+.team-reset-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.5rem;
+}
+
+.team-reset-form input {
+  min-height: 44px;
+  min-width: 14rem;
+  padding: 0.4rem 0.6rem;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 8px;
+  font: inherit;
+}
+
+.team-result {
+  margin: 0.6rem 0 0;
+  font-weight: 600;
+}
+
+/* 3D map full screen */
+.canvas-card.is-map-fullscreen {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  margin: 0;
+  border-radius: 0;
+  box-sizing: border-box;
+  overflow: auto;
+}
+
+.canvas-card.is-pseudo-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  height: 100dvh;
+}
+
+.canvas-card.is-map-fullscreen .canvas-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.canvas-card.is-map-fullscreen #campus3d-canvas {
+  height: 100%;
+  min-height: 240px;
+}
+
+body.map-fullscreen {
+  overflow: hidden;
+}
+
 /* Print CSS */
 /* Desk mode: opened from a desk QR sticker — only that desk's check-in card */
 .desk-mode-bar {

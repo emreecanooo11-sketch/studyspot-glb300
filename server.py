@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import mimetypes
 import os
@@ -115,6 +116,24 @@ class StudySpotRequestHandler(BaseHTTPRequestHandler):
             )
             return
         self._send_json(HTTPStatus.OK, payload)
+
+    def _handle_admin_reset(self, body: Dict[str, Any]) -> None:
+        """Team-only reset. The key lives only in the STUDYSPOT_ADMIN_KEY env var."""
+        expected = os.environ.get("STUDYSPOT_ADMIN_KEY", "").strip()
+        if len(expected) < 12:
+            self._send_error_json(
+                HTTPStatus.SERVICE_UNAVAILABLE, "Team reset is not configured on this server"
+            )
+            return
+        given = body.get("admin_key")
+        if not isinstance(given, str) or not hmac.compare_digest(
+            given.strip().encode("utf-8"), expected.encode("utf-8")
+        ):
+            self._send_error_json(HTTPStatus.FORBIDDEN, "Wrong team key")
+            return
+        self._run_action(
+            lambda: {"ok": True, **db.admin_reset(db_path=self.server.db_path)}
+        )
 
     def _handle_desk_action(self, path: str, body: Dict[str, Any]) -> None:
         inner = path[len("/api/desks/") :].strip("/")
@@ -287,6 +306,10 @@ class StudySpotRequestHandler(BaseHTTPRequestHandler):
 
         if path.startswith("/api/desks/"):
             self._handle_desk_action(path, body)
+            return
+
+        if path == "/api/admin/reset-desks":
+            self._handle_admin_reset(body)
             return
 
         if path == "/api/session/status":

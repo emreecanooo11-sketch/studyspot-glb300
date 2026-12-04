@@ -908,6 +908,42 @@ def confirm_presence(
     return _row_to_desk(updated, now_dt)
 
 
+def admin_reset(
+    db_path: Optional[str] = None,
+    now: Optional[Union[datetime, str, float, int]] = None,
+) -> Dict[str, Any]:
+    """Team tool: release every checked-in desk and clear device cooldowns.
+
+    Meant for clearing test sessions during the pilot. Every released desk is
+    logged as ``admin_reset`` so the audit trail shows what happened.
+    """
+    now_dt = normalize_now(now)
+    now_iso = format_iso(now_dt)
+
+    with _DB_LOCK:
+        with _connect(db_path) as conn:
+            _ensure_schema_and_seed(conn)
+            _sweep_expired_conn(conn, now_dt)
+            rows = conn.execute(
+                "SELECT id FROM desks WHERE status = 'occupied' ORDER BY id ASC"
+            ).fetchall()
+            released = [row["id"] for row in rows]
+            for desk_id in released:
+                conn.execute(_RELEASE_DESK_SQL, (desk_id,))
+                _insert_log(
+                    conn, "admin_reset", desk_id, "Desk released by the project team (reset)", now_iso
+                )
+            cleared = conn.execute("DELETE FROM session_cooldowns").rowcount or 0
+            if cleared:
+                _insert_log(
+                    conn, "admin_reset", "ALL",
+                    f"Cleared {cleared} device check-in cooldown(s)", now_iso,
+                )
+            conn.commit()
+
+    return {"released_desks": released, "cooldowns_cleared": int(cleared)}
+
+
 def session_status(
     session_token: Any,
     db_path: Optional[str] = None,

@@ -428,6 +428,53 @@ class StudySpotDBAndAPITests(unittest.TestCase):
             for k in ("STUDYSPOT_TEST_TIMING", "STUDYSPOT_TEST_BAD", "STUDYSPOT_TEST_ZERO"):
                 os.environ.pop(k, None)
 
+    def test_admin_reset_requires_key_and_releases_desks(self) -> None:
+        status, _, raw = self._request("POST", "/api/desks/RL-21/checkin", {"duration_minutes": 60})
+        token = json.loads(raw.decode("utf-8"))["session_token"]
+        self._request("POST", "/api/desks/RL-22/checkin", {"duration_minutes": 45})
+
+        os.environ.pop("STUDYSPOT_ADMIN_KEY", None)
+        status, _, _ = self._request("POST", "/api/admin/reset-desks", {"admin_key": "x"})
+        self.assertEqual(status, 503)  # not configured
+
+        os.environ["STUDYSPOT_ADMIN_KEY"] = "team-test-key-123456"
+        try:
+            for bad in ({}, {"admin_key": "wrong-key-000000"}, {"admin_key": 123}):
+                status, _, _ = self._request("POST", "/api/admin/reset-desks", bad)
+                self.assertEqual(status, 403)
+            status, _, raw = self._request(
+                "POST", "/api/admin/reset-desks", {"admin_key": "team-test-key-123456"}
+            )
+            self.assertEqual(status, 200)
+            res = json.loads(raw.decode("utf-8"))
+            self.assertEqual(res["released_desks"], ["RL-21", "RL-22"])
+        finally:
+            os.environ.pop("STUDYSPOT_ADMIN_KEY", None)
+
+        status, _, raw = self._request("GET", "/api/state")
+        state = json.loads(raw.decode("utf-8"))
+        self.assertTrue(all(d["status"] == "available" for d in state["desks"]))
+        status, _, raw = self._request("GET", "/api/logs")
+        logs = json.loads(raw.decode("utf-8"))["logs"]
+        self.assertEqual({l["event_type"] for l in logs[:2]}, {"admin_reset"})
+        self.assertNotIn("team-test-key", raw.decode("utf-8"))
+        # The old token no longer owns anything
+        status, _, _ = self._request(
+            "POST", "/api/desks/RL-21/checkout", {"session_token": token}
+        )
+        self.assertEqual(status, 409)
+
+    def test_admin_reset_clears_cooldowns(self) -> None:
+        t0 = datetime(2026, 12, 4, 9, 0, 0, tzinfo=timezone.utc)
+        _, token = db.checkin_desk("RL-23", 120, db_path=self.db_path, now=t0)
+        db.report_vacant("RL-23", db_path=self.db_path, now=t0 + timedelta(minutes=40))
+        t1 = t0 + timedelta(minutes=71)
+        self.assertEqual(db.session_status(token, db_path=self.db_path, now=t1)["state"], "ended_by_report")
+        res = db.admin_reset(db_path=self.db_path, now=t1)
+        self.assertEqual(res, {"released_desks": [], "cooldowns_cleared": 1})
+        desk, _ = db.checkin_desk("RL-23", 60, db_path=self.db_path, now=t1, session_token=token)
+        self.assertEqual(desk["status"], "occupied")
+
     def test_migration_adds_report_columns_to_existing_db(self) -> None:
         import sqlite3
 
