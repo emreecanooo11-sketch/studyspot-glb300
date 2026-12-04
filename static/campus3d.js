@@ -19,10 +19,10 @@
       yaw: 0.44,
       pitch: 0.72,
       zoom: 1.0,
-      baseDist: 27.5,
-      targetX: 2.4,
+      baseDist: 34,
+      targetX: -2.5,
       targetY: 0.3,
-      targetZ: 5.4
+      targetZ: 7.5
     },
     campus: {
       yaw: 0.56,
@@ -204,17 +204,54 @@
     { id: 'M-03', x: 3.2, isPilotTable: true, strips: ['P-06', 'P-05'], seats: '17–24', name: 'Table M-03 (Pilot)' }
   ];
 
-  // Length (world units) of the straight outdoor corridor in front of the entrance
+  // Depth (world units) of the outdoor layout frame South of the slab edge (sets the road's far side)
   var ENTRANCE_CORRIDOR_LEN = 7.0;
-  // Information / reception desk (Danışma) beside the outdoor corridor: offsets from the corridor axis / slab edge
+  // Information / reception desk (Danışma) on the outdoor road: layout-frame offsets from the door axis / slab edge
   var RECEPTION_OFFSET_X = 2.1;
   var RECEPTION_OFFSET_Z = 4.4;
-  // East-West outdoor road branching off the corridor (z offsets from the slab's South edge),
-  // running East past the building to a second (outdoor) elevator
+  // Outdoor road in its layout frame (z offsets from the slab's South edge), set down by placeOutdoor(),
+  // with a second (outdoor) elevator at its far end
   var EAST_ROAD_Z0 = 3.2;
   var EAST_ROAD_Z1 = ENTRANCE_CORRIDOR_LEN;
   var EAST_ROAD_END_X = 11.0;
   var OUTDOOR_ELEVATOR_X = 10.1;
+
+  // The outdoor road (with Danışma, the outdoor elevator and WC-1) is laid out in the constants
+  // above as an East-West road (x along the road, z across it). placeOutdoor() then sets it down
+  // running North-South just outside the building's West wall, facing the entrance door: the road
+  // starts ROAD_START_NORTH_OF_DOOR North of the door and runs South, its East edge on the slab edge.
+  var ROAD_START_NORTH_OF_DOOR = 1.5;
+  function isOutdoorRawPosition(p) {
+    return p.x > 6.8 || p.x < -6.8 || p.z > 4.9 || p.z < -4.7;
+  }
+
+  function getEntrancePivot() {
+    var ent = findFacilityByTypeOrId('entrance', 'FAC-ENT');
+    return ent ? { x: ent.pos.x, z: ent.pos.z } : { x: -6.6, z: 4.1 };
+  }
+
+  function getRoadFrame(bounds) {
+    var b = bounds || computeLibraryBounds();
+    var ent = getEntrancePivot();
+    return {
+      eastX: b.minX,
+      startZ: ent.z - ROAD_START_NORTH_OF_DOOR,
+      x0: ent.x + 0.475,
+      z1: b.maxZ + EAST_ROAD_Z1
+    };
+  }
+
+  // Layout frame -> world: along the road (layout +x) becomes South (+z); across the road, the
+  // layout's South edge (z1, where the route runs) lies against the building and the rest runs West
+  function placeOutdoor(x, z, frame) {
+    var f = frame || getRoadFrame();
+    return { x: f.eastX - (f.z1 - z), z: f.startZ + (x - f.x0) };
+  }
+
+  // Footprint (w along x, d along z) of a box laid out in the road's layout frame
+  function roadDims(w, d) {
+    return { w: d, d: w };
+  }
 
   function isRampFacility(f) {
     if (!f) return false;
@@ -643,8 +680,11 @@
     return fallbacks[idx % fallbacks.length];
   }
 
-  function getFacilityPosition(fac, idx) {
+  function getFacilityPosition(fac, idx, raw) {
     if (fac && fac.pos_3d && typeof fac.pos_3d.x === 'number' && typeof fac.pos_3d.z === 'number') {
+      if (!raw && isOutdoorRawPosition(fac.pos_3d)) {
+        return placeOutdoor(fac.pos_3d.x, fac.pos_3d.z);
+      }
       return { x: fac.pos_3d.x, z: fac.pos_3d.z };
     }
     var fallbacks = [
@@ -668,9 +708,9 @@
       if (p.z + 1.2 > maxZ) maxZ = p.z + 1.2;
     }
     for (i = 0; i < state.facilities.length; i++) {
-      p = getFacilityPosition(state.facilities[i], i);
+      p = getFacilityPosition(state.facilities[i], i, true);
       // Outdoor facilities (e.g. WC-1 beside the outdoor elevator) must not stretch the building slab
-      if (p.x > 6.8 || p.x < -6.8 || p.z > 4.9 || p.z < -4.7) continue;
+      if (isOutdoorRawPosition(p)) continue;
       if (p.x - 1.0 < minX) minX = p.x - 1.0;
       if (p.x + 1.0 > maxX) maxX = p.x + 1.0;
       if (p.z - 1.0 < minZ) minZ = p.z - 1.0;
@@ -790,33 +830,26 @@
       stroke: pal.wallStroke,
       lineWidth: state.highContrast ? 2 : 1
     });
-    // 1b. Straight outdoor entrance corridor running South from the Study Area Entrance
+    // 1b. Outdoor road along the West wall, in front of the entrance door (reception sits on it),
+    // leading to the outdoor elevator
     var corridorEnt = findFacilityByTypeOrId('entrance', 'FAC-ENT');
     var corridorX = corridorEnt ? corridorEnt.pos.x : -6.6;
-    var corridorLen = ENTRANCE_CORRIDOR_LEN;
-    pushBox(slabQueue, {
-      basis: basis,
-      x: corridorX,
-      y: -0.14,
-      z: bounds.maxZ + corridorLen * 0.5,
-      w: 0.95,
-      h: 0.28,
-      d: corridorLen,
-      color: pal.floorSide,
-      topColor: pal.floorBase,
-      stroke: pal.wallStroke,
-      lineWidth: state.highContrast ? 2 : 1
-    });
-    // East-West road from the corridor (reception sits on it) to the outdoor elevator
+    var outdoorPivot = getRoadFrame(bounds);
     var roadX0 = corridorX + 0.475;
+    var roadCenter = placeOutdoor(
+      (roadX0 + EAST_ROAD_END_X) * 0.5,
+      bounds.maxZ + (EAST_ROAD_Z0 + EAST_ROAD_Z1) * 0.5,
+      outdoorPivot
+    );
+    var roadSize = roadDims(EAST_ROAD_END_X - roadX0, EAST_ROAD_Z1 - EAST_ROAD_Z0);
     pushBox(slabQueue, {
       basis: basis,
-      x: (roadX0 + EAST_ROAD_END_X) * 0.5,
+      x: roadCenter.x,
       y: -0.14,
-      z: bounds.maxZ + (EAST_ROAD_Z0 + EAST_ROAD_Z1) * 0.5,
-      w: EAST_ROAD_END_X - roadX0,
+      z: roadCenter.z,
+      w: roadSize.w,
       h: 0.28,
-      d: EAST_ROAD_Z1 - EAST_ROAD_Z0,
+      d: roadSize.d,
       color: pal.floorSide,
       topColor: pal.floorBase,
       stroke: pal.wallStroke,
@@ -879,11 +912,13 @@
     var target24 = accessibleSeat || { x: 4.65, z: 1.65 };
 
     var spineSegments = [];
-    // Straight approach along the outdoor corridor, North into the entrance
-    spineSegments.push([{ x: entPos.x, z: bounds.maxZ + ENTRANCE_CORRIDOR_LEN - 0.3 }, entPos]);
-    // Branch East along the outdoor road (South of the reception desk) to the outdoor elevator
+    // From the outdoor road straight East through the entrance door, and along the road
+    // past the reception desk to the outdoor elevator
     var roadPathZ = bounds.maxZ + EAST_ROAD_Z1 - 0.8;
-    spineSegments.push([{ x: entPos.x, z: roadPathZ }, { x: OUTDOOR_ELEVATOR_X - 0.6, z: roadPathZ }]);
+    var roadPathX = placeOutdoor(roadX0, roadPathZ, outdoorPivot).x;
+    var doorJunction = { x: roadPathX, z: entPos.z };
+    spineSegments.push([doorJunction, entPos]);
+    spineSegments.push([doorJunction, placeOutdoor(OUTDOOR_ELEVATOR_X - 0.6, roadPathZ, outdoorPivot)]);
     // West-side Study Area Entrance: lead East along the South Circulation Area, then up to the pathway beacon
     var entTurn = { x: pthPos.x, z: entPos.z };
     spineSegments.push([entPos, entTurn]);
@@ -906,9 +941,13 @@
     }
     if (wc) {
       // WC-1 sits outdoors beside (North of) the outdoor elevator: spur off the road in front of the elevator door
+      var wcRaw = getFacilityPosition(wc.fac, state.facilities.indexOf(wc.fac), true);
       var wcBendX = OUTDOOR_ELEVATOR_X - 0.9;
-      spineSegments.push([{ x: wcBendX, z: roadPathZ }, { x: wcBendX, z: wc.pos.z }]);
-      spineSegments.push([{ x: wcBendX, z: wc.pos.z }, wc.pos]);
+      spineSegments.push([
+        placeOutdoor(wcBendX, roadPathZ, outdoorPivot),
+        placeOutdoor(wcBendX, wcRaw.z, outdoorPivot)
+      ]);
+      spineSegments.push([placeOutdoor(wcBendX, wcRaw.z, outdoorPivot), wc.pos]);
     }
 
     // Draw pathway glow + crisp dashed core + directional chevrons
@@ -1000,28 +1039,33 @@
     // 6. Volumetric 3D Queue: L-Shaped Glazed Facade, Tables M-01/M-02/M-03, Power Strips, Context Seats, Pilot Seats, Facilities
     var queue = [];
 
-    // Reception / information desk (Danışma) beside the outdoor entrance corridor
+    // Reception / information desk (Danışma) on the outdoor road in front of the entrance
     var recEnt = findFacilityByTypeOrId('entrance', 'FAC-ENT');
     var recX = (recEnt ? recEnt.pos.x : -6.6) + RECEPTION_OFFSET_X;
     var recZ = bounds.maxZ + RECEPTION_OFFSET_Z;
-    // Long counter runs North-South, parallel to the corridor, facing West toward it
+    // Long counter (turned with the road) runs along it, facing the corridor
+    var recCounter = placeOutdoor(recX - 0.6, recZ, outdoorPivot);
+    var recCounterSize = roadDims(0.55, 1.7);
     pushBox(queue, {
-      basis: basis, x: recX - 0.6, y: 0.5, z: recZ, w: 0.55, h: 1.0, d: 1.7,
+      basis: basis, x: recCounter.x, y: 0.5, z: recCounter.z, w: recCounterSize.w, h: 1.0, d: recCounterSize.d,
       color: pal.facilitySide, topColor: pal.facilityFill, stroke: pal.deskStroke, lineWidth: 1.1
     });
-    // Outdoor elevator at the East end of the road
+    // Outdoor elevator at the far end of the road, door facing back up the road
     var oElvZ = bounds.maxZ + (EAST_ROAD_Z0 + EAST_ROAD_Z1) * 0.5;
+    var oElv = placeOutdoor(OUTDOOR_ELEVATOR_X, oElvZ, outdoorPivot);
+    var oElvDoor = placeOutdoor(OUTDOOR_ELEVATOR_X - 0.47, oElvZ, outdoorPivot);
     pushBox(queue, {
-      basis: basis, x: OUTDOOR_ELEVATOR_X, y: 0.74, z: oElvZ, w: 0.9, h: 1.48, d: 0.9,
+      basis: basis, x: oElv.x, y: 0.74, z: oElv.z, w: 0.9, h: 1.48, d: 0.9,
       color: pal.facilitySide, topColor: pal.facilityFill, stroke: pal.deskStroke, lineWidth: 1.1
     });
     pushBox(queue, {
-      basis: basis, x: OUTDOOR_ELEVATOR_X - 0.47, y: 0.68, z: oElvZ, w: 0.04, h: 1.12, d: 0.54,
+      basis: basis, x: oElvDoor.x, y: 0.68, z: oElvDoor.z, w: roadDims(0.04, 0.54).w, h: 1.12, d: roadDims(0.04, 0.54).d,
       color: pal.windowGlass, stroke: pal.deskStroke, lineWidth: 1
     });
-    // Monitor on the counter, screen facing the corridor
+    // Monitor on the counter, screen facing the corridor bend
+    var recMonitor = placeOutdoor(recX - 0.5, recZ, outdoorPivot);
     pushBox(queue, {
-      basis: basis, x: recX - 0.5, y: 1.2, z: recZ, w: 0.05, h: 0.3, d: 0.42,
+      basis: basis, x: recMonitor.x, y: 1.2, z: recMonitor.z, w: roadDims(0.05, 0.42).w, h: 0.3, d: roadDims(0.05, 0.42).d,
       color: pal.windowGlass, stroke: pal.deskStroke, lineWidth: 0.9
     });
     var wallH = 1.9;
@@ -1445,19 +1489,24 @@
       height: 16
     });
     var recBadgeEnt = findFacilityByTypeOrId('entrance', 'FAC-ENT');
+    var recBadge = placeOutdoor(
+      (recBadgeEnt ? recBadgeEnt.pos.x : -6.6) + RECEPTION_OFFSET_X - 0.6,
+      bounds.maxZ + RECEPTION_OFFSET_Z
+    );
+    var elvBadge = placeOutdoor(OUTDOOR_ELEVATOR_X, bounds.maxZ + (EAST_ROAD_Z0 + EAST_ROAD_Z1) * 0.5);
     drawWorldBadge(ctx, {
-      x: (recBadgeEnt ? recBadgeEnt.pos.x : -6.6) + RECEPTION_OFFSET_X - 0.6,
+      x: recBadge.x,
       y: 1.75,
-      z: bounds.maxZ + RECEPTION_OFFSET_Z
+      z: recBadge.z
     }, 'ℹ DANIŞMA / INFO', basis, {
       bg: pal.facilityFill, border: pal.deskStroke, color: '#ffffff',
       font: '700 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
       height: 18
     });
     drawWorldBadge(ctx, {
-      x: OUTDOOR_ELEVATOR_X,
+      x: elvBadge.x,
       y: 1.85,
-      z: bounds.maxZ + (EAST_ROAD_Z0 + EAST_ROAD_Z1) * 0.5
+      z: elvBadge.z
     }, '🛗 ASANSÖR / ELEVATOR', basis, {
       bg: pal.facilityFill, border: pal.deskStroke, color: '#ffffff',
       font: '700 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
@@ -1502,11 +1551,12 @@
     var boxRes = null;
 
     if (fType === 'entrance') {
-      // Twin portal pillars + overhead lintel; the portal spans East-West (opening faces North-South)
-      var ox = 0.36;
-      var oz = 0;
-      var pw = 0.14;
-      var pd = 0.18;
+      // Twin portal pillars + overhead lintel; the portal spans North-South so the opening faces
+      // West, onto the outdoor road
+      var ox = 0;
+      var oz = 0.36;
+      var pw = 0.18;
+      var pd = 0.14;
       pushBox(queue, {
         basis: basis, x: pos.x - ox, y: 0.65, z: pos.z - oz, w: pw, h: 1.3, d: pd,
         color: pal.facilitySide, topColor: pal.facilityFill, stroke: stroke, lineWidth: lw, hitInfo: hitPayload
@@ -1517,7 +1567,7 @@
       });
       boxRes = pushBox(queue, {
         basis: basis, x: pos.x, y: 1.32, z: pos.z,
-        w: 0.92, h: 0.16, d: 0.22,
+        w: 0.22, h: 0.16, d: 0.92,
         color: pal.facilityFill, topColor: pal.facilityFill, stroke: stroke, lineWidth: lw, hitInfo: hitPayload
       });
     } else if (fType === 'ramp') {
