@@ -104,6 +104,7 @@
       stepFreeYes: '♿ Step-Free / Accessible',
       stepFreeNo: 'Barrier Reported',
       checkInBtn: 'Check In',
+      deskModeExit: 'See all desks & map',
       extendBtn: 'Update Duration',
       checkOutBtn: 'Check Out (Finished)',
       vacantBtn: 'Report Vacant',
@@ -244,6 +245,7 @@
       stepFreeYes: '♿ Basamaksız / Erişilebilir',
       stepFreeNo: 'Erişim Engeli Bildirildi',
       checkInBtn: 'Giriş Yap (Meşgul)',
+      deskModeExit: 'Tüm masaları ve haritayı gör',
       extendBtn: 'Süreyi Güncelle',
       checkOutBtn: 'Çıkış Yap (Boşaldı)',
       vacantBtn: 'Boş Bildir',
@@ -1545,6 +1547,21 @@
     }
   }
 
+  // Desk mode: the page opened from a desk QR sticker (/desk/RL-xx) shows just that desk's card,
+  // without the dashboard around it, until the user asks for the full view.
+  function setDeskMode(on) {
+    document.body.classList.toggle('desk-mode', !!on);
+  }
+
+  function exitDeskMode() {
+    setDeskMode(false);
+    if (window.history && window.history.pushState) {
+      window.history.pushState({}, '', '/');
+    }
+    switchTab('map');
+    window.scrollTo(0, 0);
+  }
+
   function openQrDesk(deskId, pushHistory) {
     state.qrDeskId = deskId;
     if (pushHistory && window.history && window.history.pushState) {
@@ -1938,10 +1955,17 @@
       });
     }
 
+    var exitDeskBtn = document.getElementById('btn-exit-desk-mode');
+    if (exitDeskBtn) {
+      exitDeskBtn.addEventListener('click', exitDeskMode);
+    }
+
     window.addEventListener('popstate', function () {
       var deepDesk = parseDeepLinkFromLocation();
       if (deepDesk) {
         openQrDesk(deepDesk, false);
+      } else {
+        setDeskMode(false);
       }
     });
   }
@@ -1972,6 +1996,8 @@
     if (deepDesk) {
       state.qrDeskId = deepDesk;
       state.selectedItem = { itemType: 'desk', id: deepDesk };
+      // Landing from a desk QR sticker: show only this desk's check-in card
+      setDeskMode(true);
       switchTab('qr', false);
     }
 

@@ -1043,6 +1043,30 @@ body {
 }
 
 /* Print CSS */
+/* Desk mode: opened from a desk QR sticker — only that desk's check-in card */
+.desk-mode-bar {
+  display: none;
+}
+
+body.desk-mode .disclaimer-banner,
+body.desk-mode .summary-strip,
+body.desk-mode .tab-nav,
+body.desk-mode .qr-deeplink-header,
+body.desk-mode .qr-preview-box,
+body.desk-mode .site-footer {
+  display: none;
+}
+
+body.desk-mode .qr-focus-grid {
+  grid-template-columns: 1fr;
+}
+
+body.desk-mode .desk-mode-bar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 0.75rem;
+}
+
 @media print {
   body {
     background: #ffffff !important;
